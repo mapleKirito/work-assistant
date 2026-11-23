@@ -1,0 +1,10 @@
+node_modules/
+data/
+dist/
+*.db
+*.db.*
+build-info.json
+
+# AI 协作记录与本地计划
+.workbuddy/
+.trae/

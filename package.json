@@ -1,0 +1,52 @@
+{
+  "name": "work-assistant",
+  "version": "1.1.0",
+  "description": "工作助手 - 计划管理与脚本执行",
+  "author": "maple",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "postinstall": "node scripts/patch-electron-builder.js",
+    "version:show": "node scripts/version.js",
+    "version:patch": "node scripts/version.js patch",
+    "version:minor": "node scripts/version.js minor",
+    "version:major": "node scripts/version.js major",
+    "version:dev": "node scripts/version.js dev",
+    "version:set": "node scripts/version.js set",
+    "release": "node scripts/version.js release",
+    "prebuild": "node scripts/version.js stamp",
+    "build": "node scripts/build.js --win",
+    "prebuild:mac": "node scripts/version.js stamp",
+    "build:mac": "node scripts/build.js --mac"
+  },
+  "build": {
+    "appId": "com.assistant.work",
+    "productName": "工作助手",
+    "copyright": "Copyright © 2026 maple",
+    "afterPack": "scripts/after-pack.js",
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": "nsis",
+      "artifactName": "${productName}-v${version}-Setup.${ext}",
+      "icon": "assets/icon.ico",
+      "signAndEditExecutable": false
+    },
+    "mac": {
+      "artifactName": "${productName}-v${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "工作助手"
+    }
+  },
+  "dependencies": {
+    "sql.js": "^1.12.0"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  }
+}

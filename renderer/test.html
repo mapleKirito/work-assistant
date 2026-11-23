@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>Template Test</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="logo">📋</span>
+        <h1>工作助手</h1>
+      </div>
+      <div class="topbar-right">
+        <button class="btn-icon" @click="testClick">🔔</button>
+      </div>
+    </header>
+    <div class="main-layout">
+      <aside class="sidebar">
+        <div class="sidebar-section">
+          <div class="date-nav">
+            <button class="btn-arrow" @click="prev">‹</button>
+            <div class="date-display">
+              <div class="date-big">{{ dateText }}</div>
+              <div class="date-sub">{{ weekday }}</div>
+            </div>
+            <button class="btn-arrow" @click="next">›</button>
+          </div>
+        </div>
+        <div class="stats-grid">
+          <div class="stat-card"><div class="stat-num">{{ plans.length }}</div><div class="stat-label">计划</div></div>
+          <div class="stat-card"><div class="stat-num done">{{ doneCount }}</div><div class="stat-label">完成</div></div>
+          <div class="stat-card"><div class="stat-num">0</div><div class="stat-label">逾期</div></div>
+        </div>
+      </aside>
+      <main class="content">
+        <div class="content-header">
+          <h2>今日计划</h2>
+          <button class="btn-primary" @click="addPlan">＋ 添加</button>
+        </div>
+        <div class="plan-list" v-if="plans.length > 0">
+          <div class="plan-card" v-for="p in plans" :key="p.id" :class="{ completed: p.done }">
+            <div class="plan-left">
+              <button class="checkbox" :class="{ checked: p.done }" @click="p.done = !p.done">
+                <svg v-if="p.done" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg>
+              </button>
+            </div>
+            <div class="plan-center">
+              <div class="plan-title">{{ p.title }}</div>
+              <div class="plan-meta"><span class="plan-time" v-if="p.time">⏰ {{ p.time }}</span></div>
+            </div>
+            <div class="plan-right">
+              <button class="btn-icon-sm" @click="editPlan(p)">✏️</button>
+              <button class="btn-icon-sm btn-danger" @click="removePlan(p)">🗑️</button>
+            </div>
+          </div>
+        </div>
+        <div class="empty-state" v-else>
+          <div class="empty-icon">📭</div>
+          <p>今天还没有计划</p>
+        </div>
+      </main>
+    </div>
+    <!-- Modal -->
+    <div class="modal-overlay" v-if="showModal" @click.self="showModal = false">
+      <div class="modal">
+        <div class="modal-header">
+          <h3>{{ editing ? '编辑' : '新建' }}计划</h3>
+          <button class="btn-close" @click="showModal = false">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="form-group">
+            <label>内容 <span class="required">*</span></label>
+            <input v-model="form.title" class="form-input" placeholder="输入计划" />
+          </div>
+          <div class="form-row">
+            <div class="form-group flex-1"><label>日期</label><input type="date" v-model="form.date" class="form-input" /></div>
+            <div class="form-group flex-1"><label>截止</label><input type="time" v-model="form.time" class="form-input" /></div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn-secondary" @click="showModal = false">取消</button>
+          <button class="btn-primary" @click="savePlan">保存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="vue.global.dev.js"></script>
+  <script>
+    const { createApp, ref, reactive, computed } = Vue;
+
+    createApp({
+      setup() {
+        const showModal = ref(false);
+        const editing = ref(false);
+        const form = reactive({ title: '', date: '2026-10-18', time: '' });
+
+        const plans = ref([
+          { id: 1, title: '完成工作助手开发', time: '18:00', done: false },
+          { id: 2, title: '写项目文档', time: '20:00', done: true },
+          { id: 3, title: 'Review 代码', done: false },
+        ]);
+
+        const doneCount = computed(() => plans.value.filter(p => p.done).length);
+        const dateText = ref('10月18日');
+        const weekday = ref('周日');
+
+        function addPlan() { form.title = ''; form.time = ''; editing.value = false; showModal.value = true; }
+        function editPlan(p) { form.title = p.title; form.time = p.time || ''; editing.value = true; showModal.value = true; }
+        function savePlan() {
+          if (!form.title.trim()) return;
+          if (editing.value) { /* update */ }
+          else { plans.value.push({ id: Date.now(), title: form.title, time: form.time, done: false }); }
+          showModal.value = false;
+        }
+        function removePlan(p) { plans.value = plans.value.filter(x => x.id !== p.id); }
+        function prev() { dateText.value = '10月17日'; weekday.value = '周六'; }
+        function next() { dateText.value = '10月19日'; weekday.value = '周一'; }
+        function testClick() { alert('通知按钮点击'); }
+
+        return { showModal, editing, form, plans, doneCount, dateText, weekday, addPlan, editPlan, savePlan, removePlan, prev, next, testClick };
+      }
+    }).mount('#app');
+  </script>
+</body>
+</html>
