@@ -5,8 +5,9 @@
 ## 1. 当前状态
 
 - 最新正式版：**1.1.0**。
+- 当前开发版：**1.2.0-dev**。
 - `main`：对应 `v1.1.0`，只承载最新正式版。
-- 当前唯一活跃版本线：`ver/1.1`，承载后续 1.1.x 补丁。
+- 当前唯一活跃版本线：`ver/1.2`，承载 1.2.0 的功能开发；`ver/1.1` 已转为只读。
 - `v1.1.0` 是 Git 初始化时对既有正式版的追溯性基线标签。
 
 ## 2. 开发版与正式版
@@ -30,7 +31,7 @@
 ```text
 main                  ●──────────────●              ← 仅最新正式版
                        \            /
-ver/1.1                ●──●──●──────●               ← 开发、定版及 1.1.x 补丁
+ver/1.2                ●──●──●──────●               ← 开发、定版及 1.2.x 补丁
                          \  /
 feat/xxx fix/yyy        ●●                         ← 短期工作分支
 ```
@@ -105,28 +106,28 @@ npm run build
 
 ## 7. 补丁迭代
 
-当前版本线仍是 `ver/1.1` 时：
+当前版本线发布正式版后，补丁仍留在该分支。以下以 `ver/1.2` 发布 1.2.0 后为例：
 
 ```bash
-git checkout ver/1.1
+git checkout ver/1.2
 git status --short
-npm run version:patch      # 1.1.0 → 1.1.1-dev
+npm run version:patch      # 1.2.0 → 1.2.1-dev
 git add package.json package-lock.json
-git commit -m "chore: 开启 1.1.1 补丁开发"
+git commit -m "chore: 开启 1.2.1 补丁开发"
 ```
 
-修复可走 `fix/<描述>` 短分支，再合回 `ver/1.1`。功能变更不能混入补丁版本线。
+修复可走 `fix/<描述>` 短分支，再合回 `ver/1.2`。功能变更不能混入补丁版本线。
 
 ## 8. 正式发布
 
-前置条件：功能冻结、验证通过、当前位于匹配的版本线、工作区干净。以下以 `1.1.1-dev.2 → 1.1.1` 为例：
+前置条件：功能冻结、验证通过、当前位于匹配的版本线、工作区干净。以下以 `1.2.0-dev.2 → 1.2.0` 为例：
 
 ```bash
 # 1. 定版并创建独立发布提交
-git checkout ver/1.1
+git checkout ver/1.2
 npm run release
 git add package.json package-lock.json
-git commit -m "chore(release): 1.1.1"
+git commit -m "chore(release): 1.2.0"
 
 # 2. 在发布提交上本地构建并验证
 npm run build
@@ -134,14 +135,14 @@ npm run build
 git status --short
 
 # 3. 为发布提交创建附注标签
-git tag -a v1.1.1 -m "工作助手 1.1.1"
+git tag -a v1.2.0 -m "工作助手 1.2.0"
 
 # 4. 合并回 main，使 main 与最新正式版同步
 git checkout main
-git merge --no-ff ver/1.1 -m "chore(release): 合并 ver/1.1 发布 1.1.1"
+git merge --no-ff ver/1.2 -m "chore(release): 合并 ver/1.2 发布 1.2.0"
 
 # 5. 校验发布提交已进入 main
-git merge-base --is-ancestor v1.1.1 main
+git merge-base --is-ancestor v1.2.0 main
 ```
 
 发布后，`main` 的 `package.json` 版本必须与最新正式版标签一致。标签不可移动、删除或重打；发布有问题时向前递增 PATCH。

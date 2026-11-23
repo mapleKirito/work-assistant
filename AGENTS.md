@@ -1,6 +1,6 @@
 # 工作助手 · 项目速览
 
-> 最后更新：2026-11-23 · 版本 1.1.0
+> 最后更新：2026-11-23 · 当前开发版 1.2.0-dev · 最新正式版 1.1.0
 > 面向「新开的会话 / 刚接手的人」：读完这一份就能知道项目现状、规则边界、哪些地方不能乱动。
 > 与代码不一致时，**以 `main.js` / `src/db.js` / `renderer/renderer.js` 为准**，并顺手回来修正本文档。
 
@@ -202,7 +202,7 @@ scripts/                # version.js（版本）、build.js（镜像+打包）�
 完整规范见 `docs/VERSIONING.md`，以下为必须守住的摘要：
 
 - 只做本地仓库维护，不配置远端，不增加线上构建流程。
-- `main` 永远是最新正式版，不直接开发；当前活跃版本线为 `ver/1.1`。补丁留在当前 `ver/x.y`，新功能从最新 `main` 开下一条版本线；旧线保留但只读。
+- `main` 永远是最新正式版，不直接开发；当前活跃版本线为 `ver/1.2`（`1.2.0-dev`），`ver/1.1` 已只读。补丁留在当前 `ver/x.y`，新功能从最新 `main` 开下一条版本线；旧线保留但只读。
 - 开发版为 `x.y.z-dev` / `x.y.z-dev.N`，只在版本线构建且不打标签；正式版为 `x.y.z`，发布时打附注标签并 `merge --no-ff` 回 `main`。
 - 版本号唯一来源：`package.json` 的 `version`；`scripts/version.js` 提供 `show / patch / minor / major / dev / set / stamp / release`。数字位递增会开启 `-dev`，`dev` 递增开发轮次，`release` 只去后缀定版，不再自动打包。
 - 版本写入必须同步 `package-lock.json` 根版本与 `packages[""].version`；脚本会校验版本线与目标版本匹配，并拒绝重复正式版标签。
