@@ -750,9 +750,22 @@ createApp({
       updateDialog.result = '';
       updateDialog.resultTone = '';
 
+      // Vue reactive 对象是 Proxy，无法通过 IPC structured clone；只传主进程需要的纯字段
+      const payload = {
+        version: String(latest.version || ''),
+        channel: String(latest.channel || ''),
+        platform: String(latest.platform || ''),
+        arch: String(latest.arch || ''),
+        format: String(latest.format || ''),
+        fileName: String(latest.fileName || ''),
+        size: Number(latest.size) || 0,
+        sha256: String(latest.sha256 || ''),
+        downloadUrl: String(latest.downloadUrl || '')
+      };
+
       let res;
       try {
-        res = await window.api.downloadUpdate(latest);
+        res = await window.api.downloadUpdate(payload);
       } catch (e) {
         res = { ok: false, error: (e && e.message) || String(e) };
       }
