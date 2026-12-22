@@ -1,15 +1,19 @@
-const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, Notification } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { initDB, closeDB, saveDB, queryAll, queryOne, runSql, lastInsertRowId, getSetting, setSetting, getLastRecovery } = require('./src/db');
 const { runPythonScript } = require('./src/python-runner');
-const { sendWxMessage, sendPlanReminder } = require('./src/notification');
+const { sendWxMessage, sendPlanReminder, buildSystemPlanReminder } = require('./src/notification');
+const { MonitorManager, parseMonitorArgs } = require('./src/monitor');
 
 let mainWindow;
 let tray = null;
 let notifyTimer = null;
 let trayTipShown = false;   // 「已最小化到托盘」只提示一次，避免每次关窗都弹
 let isQuitting = false;     // 托盘菜单「退出」置 true，用来区分「关窗隐藏」与「真正退出」
+let monitorManager = null;
+let monitorCleanup = null;
+let sysNotifyUnsupportedLogged = false;   // 系统不支持桌面通知时只记一次日志
 
 /**
  * 开机自启的静默启动参数。
@@ -39,6 +43,14 @@ app.on('second-instance', () => {
   // 已有实例可能在托盘里藏着，这里直接走「恢复窗口」的统一入口
   showMainWindow();
 });
+
+/*
+ * Windows 上桌面 toast 依赖 AppUserModelId，未设置时打包后的应用可能弹不出来
+ * 或显示成 electron；与 package.json 的 build.appId 保持一致。
+ */
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.assistant.work');
+}
 
 /* ================================================================
  *  版本信息
@@ -136,6 +148,11 @@ function createWindow({ hidden = false } = {}) {
 /** 关窗是否驻留托盘（默认开；老库升级后设置项缺省也按开处理） */
 function isCloseToTray() {
   return getSetting('close_to_tray') !== '0';
+}
+
+/** 到期提醒是否同步弹桌面系统通知（默认开；老库缺省也按开处理） */
+function isSystemNotifyEnabled() {
+  return getSetting('sys_notify_enabled') !== '0';
 }
 
 function loadTrayIcon() {
@@ -284,6 +301,104 @@ function sendToRenderer(channel, payload) {
     return;
   }
   win.webContents.send(channel, payload);
+}
+
+/* ================================================================
+ *  后台监控与系统通知
+ * ================================================================ */
+function getMonitorManager() {
+  if (!monitorManager) {
+    monitorManager = new MonitorManager({
+      onTriggered: handleMonitorTriggered,
+      onEvent: (event) => sendToRenderer('monitor-event', event)
+    });
+  }
+  return monitorManager;
+}
+
+const activeNotifications = new Set();
+
+/**
+ * 弹出系统桌面通知（Windows 11 走原生 toast）。
+ * @param {string} title
+ * @param {string} body
+ * @param {object} [options]
+ * @param {number|null} [options.planId]      点击通知后回传给渲染层的计划 id
+ * @param {string} [options.eventChannel]     点击后发往渲染层的通道（monitor-event / notify-event）
+ */
+function showSystemNotification(title, body, options = {}) {
+  const { planId = null, eventChannel = 'monitor-event' } = options;
+
+  if (!Notification.isSupported()) {
+    return { success: false, msg: '当前系统不支持桌面通知' };
+  }
+
+  try {
+    const iconPath = path.join(__dirname, 'assets', 'icon.png');
+    const notificationOptions = { title, body };
+    if (fs.existsSync(iconPath)) notificationOptions.icon = iconPath;
+
+    const notification = new Notification(notificationOptions);
+    // 保持引用：通知对象在展示期间被 GC 回收会丢失 click 事件
+    activeNotifications.add(notification);
+    const release = () => activeNotifications.delete(notification);
+
+    notification.on('click', () => {
+      release();
+      showMainWindow();
+      if (planId) sendToRenderer(eventChannel, { type: 'focused', planId });
+    });
+    notification.on('close', release);
+    notification.on('failed', release);
+
+    notification.show();
+    return { success: true };
+  } catch (error) {
+    console.error('[system-notify] 提交失败:', error);
+    return { success: false, msg: error.message || '系统通知提交失败' };
+  }
+}
+
+function handleMonitorTriggered(plan, result) {
+  const current = queryOne(
+    "SELECT * FROM plans WHERE id = ? AND task_type = 'monitor' AND is_completed = 0 AND monitor_paused = 0",
+    [plan.id]
+  );
+  if (!current || current.monitor_script !== plan.monitor_script || current.monitor_args !== plan.monitor_args) {
+    return false;
+  }
+
+  const nowStr = fmtDateTime(new Date());
+  const message = result.message || `「${current.title}」监控条件已满足`;
+  runSql(
+    `UPDATE plans SET is_completed = 1, completed_at = ?, monitor_paused = 1,
+                      monitor_status = 'success', monitor_triggered_at = ?,
+                      monitor_last_check_at = ?, monitor_last_message = ?,
+                      updated_at = datetime('now','localtime')
+     WHERE id = ? AND is_completed = 0 AND task_type = 'monitor' AND monitor_paused = 0`,
+    [nowStr, nowStr, nowStr, message, current.id]
+  );
+  // 先落库再通知：即使通知被系统拦截，重启后也不会重复执行和重复完成
+  saveDB();
+
+  const notifyResult = showSystemNotification(
+    result.title || '后台任务完成',
+    message,
+    { planId: current.id, eventChannel: 'monitor-event' }
+  );
+  if (!notifyResult.success) {
+    const errorMessage = `${message}\n系统通知提交失败：${notifyResult.msg}`;
+    runSql('UPDATE plans SET monitor_last_message = ? WHERE id = ?', [errorMessage, current.id]);
+    saveDB();
+  }
+
+  sendToRenderer('monitor-event', {
+    type: 'triggered',
+    planId: current.id,
+    title: current.title,
+    notified: notifyResult.success
+  });
+  return true;
 }
 
 /* ================================================================
@@ -542,10 +657,16 @@ ipcMain.handle('add-plan', (_, plan) => {
   // 前端 savePlan 已经拦过一次，这里兜底：任何入口都不许写进空区间
   const rangeError = validateRange(startAt, endAt);
   if (rangeError) return { success: false, reason: 'bad-range', msg: rangeError };
+  const monitorError = validateMonitorConfig(plan);
+  if (monitorError) return { success: false, reason: 'bad-monitor', msg: monitorError };
 
+  const taskType = plan.task_type === 'monitor' ? 'monitor' : 'normal';
   runSql(
-    `INSERT INTO plans (title, description, plan_date, start_at, end_at, script_path, script_args)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO plans (
+       title, description, plan_date, start_at, end_at, script_path, script_args,
+       task_type, monitor_script, monitor_args, monitor_interval, monitor_timeout,
+       monitor_paused, monitor_status
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       plan.title,
       plan.description || '',
@@ -553,20 +674,29 @@ ipcMain.handle('add-plan', (_, plan) => {
       startAt,
       endAt,
       plan.script_path || '',
-      plan.script_args || ''
+      plan.script_args || '',
+      taskType,
+      taskType === 'monitor' ? String(plan.monitor_script || '').trim() : '',
+      taskType === 'monitor' ? String(plan.monitor_args || '[]').trim() : '[]',
+      taskType === 'monitor' ? Number(plan.monitor_interval) || 30 : 30,
+      taskType === 'monitor' ? Number(plan.monitor_timeout) || 60 : 60,
+      0,
+      taskType === 'monitor' ? 'waiting' : ''
     ]
   );
   // 必须先把 rowid 取出来再落盘：saveDB() 内部的 db.export() 会关闭并重开连接，
   // 之后 last_insert_rowid() 会归零
   const newId = lastInsertRowId();
   saveDB();
+  getMonitorManager().sync();
   return { success: true, id: newId };
 });
 
 /** 只允许这些列被更新，避免前端传入的 key 直接拼进 SQL */
 const UPDATABLE_FIELDS = [
   'title', 'description', 'plan_date', 'start_at', 'end_at',
-  'script_path', 'script_args'
+  'script_path', 'script_args', 'task_type', 'monitor_script',
+  'monitor_args', 'monitor_interval', 'monitor_timeout'
 ];
 
 /** 区间合法性：结束时间必须晚于开始时间（不设结束时间永远合法） */
@@ -574,6 +704,22 @@ function validateRange(startAt, endAt) {
   if (!endAt) return '';
   if (!startAt) return '缺少开始时间';
   if (endAt <= startAt) return '结束时间需要晚于开始时间';
+  return '';
+}
+
+function validateMonitorConfig(plan) {
+  if (plan.task_type !== 'monitor') return '';
+  if (!String(plan.monitor_script || '').trim()) return '后台监控需要选择判断脚本';
+  if (!/\.ps1$/i.test(String(plan.monitor_script).trim())) return '监控判断脚本目前仅支持 .ps1';
+  try {
+    parseMonitorArgs(plan.monitor_args || '[]');
+  } catch (error) {
+    return error.message;
+  }
+  const interval = Number(plan.monitor_interval) || 30;
+  const timeout = Number(plan.monitor_timeout) || 60;
+  if (!Number.isInteger(interval) || interval < 5 || interval > 3600) return '检测间隔需要是 5～3600 秒的整数';
+  if (!Number.isInteger(timeout) || timeout < 5 || timeout > 300) return '单次超时需要是 5～300 秒的整数';
   return '';
 }
 
@@ -597,6 +743,8 @@ ipcMain.handle('update-plan', (_, id, data) => {
 
   const rangeError = validateRange(nextStart, nextEnd);
   if (rangeError) return { success: false, reason: 'bad-range', msg: rangeError };
+  const monitorError = validateMonitorConfig({ ...current, ...payload });
+  if (monitorError) return { success: false, reason: 'bad-monitor', msg: monitorError };
 
   const sets = [];
   const vals = [];
@@ -640,10 +788,12 @@ ipcMain.handle('update-plan', (_, id, data) => {
   vals.push(id);
   runSql(`UPDATE plans SET ${sets.join(', ')} WHERE id = ?`, vals);
   saveDB();
+  getMonitorManager().sync();
   return { success: true };
 });
 
-ipcMain.handle('delete-plan', (_, id) => {
+ipcMain.handle('delete-plan', async (_, id) => {
+  await getMonitorManager().stopPlan(id);
   runSql('DELETE FROM plans WHERE id = ?', [id]);
   saveDB();
   return { success: true };
@@ -660,7 +810,7 @@ ipcMain.handle('delete-plan', (_, id) => {
  * 未开始的计划（现在 < start_at）不允许勾完成，只能先编辑调整时间；
  * 这个判断放在主进程，前端绕过去也拦得住。
  */
-ipcMain.handle('toggle-complete', (_, id, completed) => {
+ipcMain.handle('toggle-complete', async (_, id, completed) => {
   const plan = queryOne(
     'SELECT start_at, end_at, completed_at, is_completed FROM plans WHERE id = ?',
     [id]
@@ -680,11 +830,14 @@ ipcMain.handle('toggle-complete', (_, id, completed) => {
     }
     runSql(
       `UPDATE plans SET is_completed = 1, completed_at = ?,
+                        monitor_paused = CASE WHEN task_type = 'monitor' THEN 1 ELSE monitor_paused END,
+                        monitor_status = CASE WHEN task_type = 'monitor' THEN 'paused' ELSE monitor_status END,
                         updated_at = datetime('now','localtime')
         WHERE id = ?`,
       [nowStr, id]
     );
     saveDB();
+    getMonitorManager().sync();
     return {
       success: true,
       completedAt: nowStr,
@@ -701,11 +854,14 @@ ipcMain.handle('toggle-complete', (_, id, completed) => {
    */
   runSql(
     `UPDATE plans SET is_completed = 0, completed_at = '', notified = 0,
+                      monitor_paused = CASE WHEN task_type = 'monitor' THEN 1 ELSE monitor_paused END,
+                      monitor_status = CASE WHEN task_type = 'monitor' THEN 'paused' ELSE monitor_status END,
                       updated_at = datetime('now','localtime')
       WHERE id = ?`,
     [id]
   );
   saveDB();
+  getMonitorManager().sync();
   return { success: true, completedAt: '' };
 });
 
@@ -746,6 +902,40 @@ ipcMain.handle('browse-script', async () => {
   return result.filePaths[0];
 });
 
+ipcMain.handle('browse-monitor-script', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: '选择 PowerShell 监控脚本',
+    filters: [{ name: 'PowerShell 脚本', extensions: ['ps1'] }],
+    properties: ['openFile']
+  });
+  if (result.canceled || !result.filePaths.length) return null;
+  return result.filePaths[0];
+});
+
+ipcMain.handle('check-monitor-now', async (_, id) => {
+  return await getMonitorManager().runNow(id);
+});
+
+ipcMain.handle('set-monitor-paused', (_, id, paused) => {
+  const plan = queryOne("SELECT * FROM plans WHERE id = ? AND task_type = 'monitor'", [id]);
+  if (!plan) return { success: false, msg: '监控任务不存在' };
+  if (plan.is_completed) return { success: false, msg: '已完成任务不能恢复监控，请先取消完成' };
+
+  const value = paused ? 1 : 0;
+  runSql(
+    'UPDATE plans SET monitor_paused = ?, monitor_status = ? WHERE id = ?',
+    [value, paused ? 'paused' : 'waiting', id]
+  );
+  saveDB();
+  getMonitorManager().sync();
+  sendToRenderer('monitor-event', { type: 'status', planId: Number(id), status: paused ? 'paused' : 'waiting' });
+  return { success: true, paused: !!paused };
+});
+
+ipcMain.handle('get-monitor-status', (_, id) => {
+  return getMonitorManager().getStatus(id);
+});
+
 /* ================================================================
  *  IPC — 设置
  * ================================================================ */
@@ -754,6 +944,9 @@ ipcMain.handle('get-settings', () => {
     wx_openid:     getSetting('wx_openid'),
     wx_notify_url: getSetting('wx_notify_url'),
     notify_before: parseInt(getSetting('notify_before'), 10) || 120,
+    // 到期提醒的桌面系统通知
+    sys_notify_enabled:   isSystemNotifyEnabled(),
+    sys_notify_available: Notification.isSupported(),
     // 常驻与启动
     close_to_tray:     isCloseToTray(),
     auto_launch:       getSetting('auto_launch') === '1',
@@ -767,6 +960,9 @@ ipcMain.handle('save-settings', (_, settings) => {
   if (settings.wx_openid !== undefined)     setSetting('wx_openid', settings.wx_openid);
   if (settings.wx_notify_url !== undefined)  setSetting('wx_notify_url', settings.wx_notify_url);
   if (settings.notify_before !== undefined)  setSetting('notify_before', String(settings.notify_before));
+  if (settings.sys_notify_enabled !== undefined) {
+    setSetting('sys_notify_enabled', settings.sys_notify_enabled ? '1' : '0');
+  }
   // 关窗行为改完立即生效，不需要重启
   if (settings.close_to_tray !== undefined)  setSetting('close_to_tray', settings.close_to_tray ? '1' : '0');
   saveDB();
@@ -785,6 +981,10 @@ ipcMain.handle('set-auto-launch', (_, enabled, hidden) => {
 /* ================================================================
  *  IPC — 微信通知
  * ================================================================ */
+ipcMain.handle('test-system-notify', () => {
+  return showSystemNotification('工作助手系统通知', '系统通知连接正常，任务到期提醒与后台监控结果都会通过这里弹出。');
+});
+
 ipcMain.handle('test-notify', async () => {
   const openid    = getSetting('wx_openid');
   const notifyUrl = getSetting('wx_notify_url');
@@ -854,7 +1054,14 @@ async function checkAndNotify() {
   try {
     const openid    = getSetting('wx_openid');
     const notifyUrl = getSetting('wx_notify_url');
-    if (!openid) return;
+    // 两个渠道互相独立：微信没配 OpenID 时，桌面通知照样要能单独工作
+    const wxReady  = !!(openid && notifyUrl);
+    const sysReady = isSystemNotifyEnabled() && Notification.isSupported();
+    if (isSystemNotifyEnabled() && !Notification.isSupported() && !sysNotifyUnsupportedLogged) {
+      sysNotifyUnsupportedLogged = true;
+      console.warn('[notify] 当前系统不支持桌面通知，仅保留微信提醒');
+    }
+    if (!wxReady && !sysReady) return;
 
     const notifyBeforeMs = (parseInt(getSetting('notify_before'), 10) || 120) * 60 * 1000;
     const now = Date.now();
@@ -873,20 +1080,41 @@ async function checkAndNotify() {
       // 已过期的不补推；距离结束还很久的等下一轮
       if (diff < 0 || diff > notifyBeforeMs) continue;
 
-      const result = await sendPlanReminder(plan, openid, notifyUrl);
+      let wxOk = false;
+      let wxError = '';
+      if (wxReady) {
+        const result = await sendPlanReminder(plan, openid, notifyUrl);
+        wxOk = !!result.success;
+        if (!wxOk) wxError = result.body || '未知错误';
+      }
 
-      if (result.success) {
+      let sysOk = false;
+      let sysError = '';
+      if (sysReady) {
+        const reminder = buildSystemPlanReminder(plan, diff);
+        const result = showSystemNotification(reminder.title, reminder.body, {
+          planId: plan.id,
+          eventChannel: 'notify-event'
+        });
+        sysOk = !!result.success;
+        if (!sysOk) sysError = result.msg || '提交失败';
+      }
+
+      /*
+       * 任一渠道送达即视为已提醒。
+       * 若只按微信结果记 notified，微信失败而桌面成功时，桌面通知会每分钟重复弹一次。
+       */
+      if (wxOk || sysOk) {
         runSql('UPDATE plans SET notified = 1 WHERE id = ?', [plan.id]);
         saveDB();
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('notify-event', {
-            type: 'sent',
-            planId: plan.id,
-            title: plan.title
-          });
-        }
+        sendToRenderer('notify-event', {
+          type: 'sent',
+          planId: plan.id,
+          title: plan.title,
+          channels: { wx: wxOk, system: sysOk }
+        });
       } else {
-        console.error(`[notify] 发送失败 plan=${plan.id}: ${result.body}`);
+        console.error(`[notify] 发送失败 plan=${plan.id}: 微信=${wxError || '未启用'}；系统=${sysError || '未启用'}`);
       }
     }
   } catch (err) {
@@ -953,6 +1181,7 @@ app.whenReady().then(async () => {
 
   createWindow({ hidden: startHidden });
   startNotifyScheduler();
+  getMonitorManager().start();
 
   // 主库损坏、已从备份恢复时告警一次：用户需要知道「最近一次改动可能没保存」
   const recoveredFrom = getLastRecovery();
@@ -975,9 +1204,15 @@ app.whenReady().then(async () => {
   });
 });
 
-// 托盘菜单「退出」以及系统关机/注销都会走这里：先放行 close，再做真正的清理
-app.on('before-quit', () => {
+// 托盘菜单「退出」以及系统关机/注销都会走这里：先放行 close，再清理监控子进程
+app.on('before-quit', (event) => {
   isQuitting = true;
+  if (!monitorCleanup) {
+    event.preventDefault();
+    monitorCleanup = getMonitorManager().stopAll()
+      .catch((error) => console.error('[monitor] 退出清理失败:', error))
+      .finally(() => app.quit());
+  }
 });
 
 app.on('will-quit', () => {

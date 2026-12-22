@@ -444,6 +444,9 @@ input, textarea { user-select: text; }
 .plan-badge.stale    { background: var(--warn-soft);   color: var(--warn); border-color: rgba(239,159,39,.35); }
 .plan-badge.overdue  { background: var(--danger-soft); color: var(--danger); }
 .plan-badge.done     { background: var(--warn-soft);   color: var(--warn); }
+.plan-badge.monitor  { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-line); }
+.plan-badge.monitor-error { background: var(--danger-soft); color: var(--danger); border-color: rgba(248,113,113,.3); }
+.plan-badge.monitor-success { background: var(--ok-soft); color: var(--ok); border-color: rgba(74,222,128,.25); }
 .plan-title.line-through .plan-badge { text-decoration: none; }
 
 .plan-left { padding-top: 1px; }
@@ -518,6 +521,13 @@ input, textarea { user-select: text; }
   transition: var(--transition);
 }
 .plan-script-tag:hover { background: var(--accent); color: #fff; }
+.plan-script-tag.monitor {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .plan-right {
   display: flex;
@@ -692,6 +702,7 @@ input, textarea { user-select: text; }
   overflow-y: auto;
   white-space: pre-wrap;
   word-break: break-all;
+  user-select: text;
 }
 .output-line.stderr { color: var(--danger); }
 .output-line.info   { color: var(--accent); }

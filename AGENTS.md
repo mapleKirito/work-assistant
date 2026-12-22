@@ -1,6 +1,6 @@
 # 工作助手 · 项目速览
 
-> 最后更新：2026-11-23 · 当前开发版 1.2.0-dev · 最新正式版 1.1.0
+> 最后更新：2026-12-22 · 当前开发版 1.2.0-dev.1 · 最新正式版 1.1.0
 > 面向「新开的会话 / 刚接手的人」：读完这一份就能知道项目现状、规则边界、哪些地方不能乱动。
 > 与代码不一致时，**以 `main.js` / `src/db.js` / `renderer/renderer.js` 为准**，并顺手回来修正本文档。
 
@@ -8,10 +8,11 @@
 
 Windows 桌面端的个人工作计划管理工具（Electron 单窗口应用）：
 
-- 计划带**开始时间**和**可选的结束时间**；结束前 2 小时通过微信推送提醒
+- 计划带**开始时间**和**可选的结束时间**；结束前 2 小时通过微信和/或桌面系统通知提醒（两个渠道独立开关）
 - 列表除了「今天待办」，还能翻到任意日期查阅那天的任务
 - 计划可以绑定一个 Python 脚本，一键执行并实时看输出
-- **关窗不退出**：默认收进托盘，提醒继续跑；托盘图标上能看到待办数
+- **后台监控任务**周期执行 PowerShell 判断脚本，条件满足后自动完成并弹 Windows 原生系统通知
+- **关窗不退出**：默认收进托盘，提醒与监控继续跑；托盘图标上能看到待办数
 - **开机自启可选**：开启后随系统登录静默启动，只在托盘待命
 - 数据全部存在本地 SQLite（sql.js + WASM），不上传
 
@@ -35,11 +36,12 @@ npm run release      # 开发版去后缀定版，不自动打包
 ## 3. 目录职责
 
 ```
-main.js                 # 主进程：窗口、托盘、开机自启、单实例锁、全部 IPC handler、提醒调度
-preload.js              # window.api（15 个 invoke 方法 + 3 个事件订阅 + platform）
+main.js                 # 主进程：窗口、托盘、开机自启、单实例锁、全部 IPC handler、提醒与监控调度、系统通知
+preload.js              # window.api（20 个 invoke 方法 + 4 个事件订阅 + platform）
 assets/                 # 图标：icon.ico（9 尺寸）/ icon.png（窗口）/ tray.png + tray@2x.png（托盘）
 src/db.js               # 建表 / 迁移 / 原子写 / 备份轮转 / 损坏恢复 / 查询封装
-src/notification.js      # 微信提醒（openid + 通知网关）
+src/monitor.js          # WA_MONITOR 协议、PowerShell 执行器、监控调度 / 超时 / 防重入 / 进程树清理
+src/notification.js      # 到期提醒文案（微信/桌面共用）+ 微信推送（openid + 通知网关）
 src/python-runner.js    # 执行计划绑定的 Python 脚本，流式回传 stdout
 renderer/index.html     # 整个界面模板（Vue 模板写在这里）
 renderer/renderer.js    # setup()：日期/列表/表单/状态/徽标/统计
@@ -56,16 +58,21 @@ scripts/                # version.js（版本）、build.js（镜像+打包）�
 |---|---|---|
 | `plan_date` | 所属日期（`start_at` 的派生值，仅在 `start_at` 缺失时兜底） | 兼容老数据 |
 | `start_at` | 开始时间 | 何时起可见、是否「未开始」、能否勾完成 |
-| `end_at` | **计划**结束时间，可空 | 是否逾期、是否提醒 |
-| `completed_at` | **实际**完成时间，勾选那一刻 | 可见区间右端点、「迟 N 天完成」 |
+| `end_at` | **计划**结束时间，可空 | 是否逾期、是否提醒；监控任务到达后停止 |
+| `completed_at` | **实际**完成时间，勾选或监控命中那一刻 | 可见区间右端点、「迟 N 天完成」 |
 | `is_completed` / `notified` | 完成标记 / 已提醒标记 | 列表、调度 |
-| `title` `description` `script_path` `script_args` | 内容与脚本 | — |
+| `title` `description` `script_path` `script_args` | 内容与手动执行的 Python 脚本 | — |
+| `task_type` | `normal` / `monitor` | 普通计划 / 后台监控 |
+| `monitor_script` / `monitor_args` | PS1 判断脚本 / JSON 字符串数组参数 | 监控执行器 |
+| `monitor_interval` / `monitor_timeout` | 检测间隔 30 秒 / 单次超时 60 秒 | 监控调度 |
+| `monitor_paused` / `monitor_status` | 暂停标记 / `waiting` `running` `error` `success` `paused` | 调度与卡片状态 |
+| `monitor_last_check_at` / `monitor_last_message` / `monitor_triggered_at` | 最近检测、脚本消息、触发时间 | 卡片与复盘 |
 
-`settings` 表：`wx_openid`、`wx_notify_url`、`notify_before`（分钟，默认 120）。
+`settings` 表：`wx_openid`、`wx_notify_url`、`notify_before`（分钟，默认 120）、`sys_notify_enabled`（到期提醒是否同步弹桌面通知，默认 `1`）。
 
 **`end_at` 和 `completed_at` 是两个独立属性，永远不要互相覆盖**：前者是计划、后者是事实，混用就没法复盘「逾期几天才做完」。
 
-启动时 `migrateSchema()` 幂等迁移：补 `start_at`/`end_at`/`completed_at`；把旧版 `end_at_auto=1` 的值搬回 `completed_at` 并清空 `end_at`；旧 `deadline_time` 合并进 `end_at`；旧默认提醒 15 分钟升到 120。
+启动时 `migrateSchema()` 幂等迁移：补 `start_at`/`end_at`/`completed_at` 与全部 `monitor_*` 字段；把旧版 `end_at_auto=1` 的值搬回 `completed_at` 并清空 `end_at`；旧 `deadline_time` 合并进 `end_at`；旧默认提醒 15 分钟升到 120。老计划一律补为 `task_type='normal'`。
 
 ## 5. 可见性规则（最容易搞错的地方）
 
@@ -124,7 +131,10 @@ scripts/                # version.js（版本）、build.js（镜像+打包）�
 | 取消完成 | 已完成 | 清 `completed_at`，并把 `notified` 重置为 0（否则以后永远收不到提醒） |
 | 新增 / 编辑 | 任意 | `start_at`/`end_at` 都过 `normDateTime()`；`validateRange()` 拒绝 `end_at <= start_at`；`plan_date` 跟随 `start_at` 重算 |
 | 编辑已完成计划把开始时间推到完成时间之后 | — | 自动把 `completed_at` 抬到新的开始时间，避免区间为空 |
-| 删除 | 任意 | 物理删除，无回收站 |
+| 监控命中 | 当前任务仍未完成、未暂停，且配置未变 | 先写 `completed_at` / `monitor_triggered_at` 并落库，再提交系统通知；**不改 `end_at`** |
+| 手动完成 / 取消完成监控 | 任意完成状态 | 停止调度并保持暂停；取消完成不会自动恢复，必须明确点「恢复监控」 |
+| 暂停 / 恢复 / 立即检测 | 未完成监控 | 暂停会取消在跑的脚本；恢复后立即进入调度；运行中拒绝重复检测 |
+| 删除 | 任意 | 先停止监控进程树，再物理删除，无回收站 |
 
 ## 9. 统计口径（侧栏三卡）
 
@@ -138,10 +148,23 @@ scripts/                # version.js（版本）、build.js（镜像+打包）�
 
 `stats.total` 每轮都查但前端没用，留着当「累计完成」的口子。
 
-## 10. 提醒与托盘常驻
+## 10. 提醒、后台监控与托盘常驻
+
+### 后台监控与系统通知
+
+- 监控脚本只判断、不直接操作计划：退出码必须为 0，stdout 中恰好一条 `WA_MONITOR {"matched":false,"title":"...","message":"..."}`；`matched` 必须是布尔值，其它行可以是普通日志。非零退出、协议缺失/多条、非法 JSON、超时只记异常，不触发通知。
+- `src/monitor.js` 用 `powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File` 启动，`shell:false`、隐藏窗口；参数是 JSON 字符串数组，不用 shell 拼接。Windows PowerShell 5.1 会把无 BOM 的 PS1 按本地编码读取，含中文脚本必须保存为 **UTF-8 with BOM**。
+- 检测间隔 5～3600 秒（默认 30），超时 5～300 秒（默认 60）；上一轮结束后才排下一轮。全局最多同时跑 2 个，单任务 Map 防重入。只在开始/结束时间内调度，无结束时间则持续到命中或暂停。
+- 命中由主进程再次核验任务与配置，先更新完成状态并 `saveDB()`，再用 Electron 原生 `Notification` 弹 Windows 通知；通知失败不重新执行监控，点击通知只恢复主窗口，不抢前台。
+- 编辑配置、暂停、删除、退出会取消旧运行并用 `taskkill /PID <pid> /T /F` 清进程树，旧回调不得再改库或通知。新增/编辑监控配置走 `validateMonitorConfig()`，主进程兜底校验。
+- 新 IPC：`browse-monitor-script`、`check-monitor-now`、`set-monitor-paused`、`get-monitor-status`、`test-system-notify`；前端订阅 `monitor-event`。设置弹窗可独立测试系统通知。点击卡片上的监控脚本标签可滚动查看完整输出并选择复制；手动检测失败会自动展开错误详情。
+
+### 到期提醒（微信 + 桌面系统通知）
 
 - 60 秒轮询 `checkAndNotify()`：只处理「未完成 + `notified = 0` + `end_at` 非空 + 距结束 0~`notify_before` 分钟」的任务
-- 发送成功写 `notified = 1`，同时向前端推 `notify-event`
+- 两个渠道互相独立：微信需配置 `wx_openid`，桌面通知受 `sys_notify_enabled` 控制；没配微信时桌面通知照样能单独工作
+- 桌面通知走 Electron 原生 `Notification`（Windows 11 为右下角 toast），正文带「还剩多久」，点击后恢复主窗口并推 `notify-event { type:'focused' }`；Windows 启动时 `app.setAppUserModelId('com.assistant.work')`
+- 任一渠道送达即写 `notified = 1`，同时向前端推 `notify-event`（带 `channels: { wx, system }`）；避免一个渠道失败时另一渠道每分钟重复弹窗
 - 改 `end_at` 会重置 `notified = 0`，可重新触发；取消完成也会重置
 - 已过结束时间的不补推
 
@@ -155,7 +178,7 @@ scripts/                # version.js（版本）、build.js（镜像+打包）�
 |---|---|
 | `close`（`isQuitting = false` 且 `close_to_tray` 开 且 托盘可用） | 拦截 → `hideToTray()`，首次弹一次托盘气泡 |
 | `close`（上面任一条件不满足） | 放行 → 窗口销毁 → `window-all-closed` → `app.quit()` |
-| `before-quit` | `isQuitting = true`，让 close 不再拦截 |
+| `before-quit` | `isQuitting = true`；首次先拦截退出并 `await monitorManager.stopAll()`，清理后再次 `app.quit()` |
 | `will-quit` | 清 `notifyTimer`、`tray.destroy()`、`closeDB()` |
 
 **生命周期红线**：`closeDB()` 与 `clearInterval` 必须挂在 `will-quit`，不能留在 `window-all-closed` —— 托盘常驻后「窗口全关」不再代表「要退出」，留在那儿库就一直不落盘。
@@ -219,7 +242,7 @@ scripts/                # version.js（版本）、build.js（镜像+打包）�
 
 本项目的惯性做法是**静态断言**，而不是开窗口点：
 
-1. `node --check main.js src/db.js renderer/renderer.js preload.js`
+1. `node --check main.js src/db.js src/monitor.js renderer/renderer.js preload.js`
 2. **主进程口径**：用 `Module._resolveFilename` 把 `electron` 指到 mock（`ipcMain.handle` 把 handler 存进 Map，`app.getPath` 指向临时目录），再 `require('main.js')`，直接调 handler。数据用真实 sql.js，跑完删临时目录。
 3. **渲染层口径**：用假 Vue 捕获 `setup()` 的返回值，直接调 `planState` / `rangeProgress` / `staleText` 等纯函数，注入固定 `now` 断言。
 4. **模板**：`Vue.compile` 在本机 vm 沙箱里会因缺 DOM 解码能力失败，改用静态检查 —— div 开闭配对、模板调用的方法都在 `setup` 返回值里、`{{ }}` 里引用的标识符都已导出。
@@ -251,10 +274,16 @@ scripts/                # version.js（版本）、build.js（镜像+打包）�
 
 ## 15. 改动时间线
 
+### 2026-12-22
+
+1. 版本进入 `1.2.0-dev.1`
+2. 到期提醒新增桌面系统通知渠道：`sys_notify_enabled` 开关、`showSystemNotification` 支持点击聚焦计划、`AppUserModelId` 适配 Windows toast；微信与桌面通知解耦，通知设置弹窗与侧栏/表单提示同步展示已启用渠道
+
 ### 2026-11-23
 
 1. 建立本地 Git 管控：`main` 对应 v1.1.0 正式版基线，补记附注标签 `v1.1.0`，当前版本线为 `ver/1.1`
 2. 引入开发版 / 正式版语义与本地发布流程，版本脚本同步 lock，开发包兼容 PE 数字版本资源
+3. `ver/1.2` 新增后台监控任务：`WA_MONITOR` 协议 + PowerShell 调度器 + Windows 原生通知；命中自动完成且只通知一次，支持间隔/超时、暂停/恢复、立即检测、防重入和退出清理；上传场景提供独立 `upload_monitor.ps1` 适配脚本
 
 ### 2026-10-27
 

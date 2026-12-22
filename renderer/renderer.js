@@ -97,7 +97,12 @@ createApp({
       end_date: todayStr(),
       end_clock: '',
       script_path: '',
-      script_args: ''
+      script_args: '',
+      task_type: 'normal',
+      monitor_script: '',
+      monitor_args: '[]',
+      monitor_interval: 30,
+      monitor_timeout: 60
     });
 
     async function loadPlans() {
@@ -126,6 +131,11 @@ createApp({
       planForm.end_clock = '';
       planForm.script_path = '';
       planForm.script_args = '';
+      planForm.task_type = 'normal';
+      planForm.monitor_script = '';
+      planForm.monitor_args = '[]';
+      planForm.monitor_interval = 30;
+      planForm.monitor_timeout = 60;
       editingPlan.value = null;
     }
 
@@ -149,6 +159,11 @@ createApp({
       planForm.end_clock = end.clock || '';
       planForm.script_path = plan.script_path || '';
       planForm.script_args = plan.script_args || '';
+      planForm.task_type = plan.task_type || 'normal';
+      planForm.monitor_script = plan.monitor_script || '';
+      planForm.monitor_args = plan.monitor_args || '[]';
+      planForm.monitor_interval = Number(plan.monitor_interval) || 30;
+      planForm.monitor_timeout = Number(plan.monitor_timeout) || 60;
       showPlanModal.value = true;
     }
 
@@ -170,6 +185,30 @@ createApp({
         }
       }
 
+      if (planForm.task_type === 'monitor') {
+        if (!planForm.monitor_script) {
+          showToast('请选择 PowerShell 判断脚本', 'error');
+          return;
+        }
+        try {
+          const args = JSON.parse(planForm.monitor_args || '[]');
+          if (!Array.isArray(args) || args.some((arg) => typeof arg !== 'string')) {
+            throw new Error();
+          }
+        } catch {
+          showToast('监控参数必须是 JSON 字符串数组，例如 []', 'error');
+          return;
+        }
+        if (!Number.isInteger(planForm.monitor_interval) || planForm.monitor_interval < 5 || planForm.monitor_interval > 3600) {
+          showToast('检测间隔需要是 5～3600 秒的整数', 'error');
+          return;
+        }
+        if (!Number.isInteger(planForm.monitor_timeout) || planForm.monitor_timeout < 5 || planForm.monitor_timeout > 300) {
+          showToast('单次超时需要是 5～300 秒的整数', 'error');
+          return;
+        }
+      }
+
       const data = {
         title: planForm.title.trim(),
         description: planForm.description.trim(),
@@ -177,7 +216,12 @@ createApp({
         start_at: startAt,
         end_at: endAt,
         script_path: planForm.script_path,
-        script_args: planForm.script_args
+        script_args: planForm.script_args,
+        task_type: planForm.task_type,
+        monitor_script: planForm.monitor_script,
+        monitor_args: planForm.monitor_args || '[]',
+        monitor_interval: planForm.monitor_interval,
+        monitor_timeout: planForm.monitor_timeout
       };
 
       const res = editingPlan.value
@@ -302,7 +346,7 @@ createApp({
           const d = overdueDays(plan);
           return d > 0 ? `逾期 ${d} 天` : '已逾期';
         }
-        case 'running':  return '进行中';
+        case 'running':  return plan.task_type === 'monitor' ? '' : '进行中';
         case 'upcoming': return '未开始';
         case 'done': {
           const late = lateFinishDays(plan);
@@ -358,6 +402,7 @@ createApp({
      * 有终止日就天然有上限，进度感比单纯数天数强得多。
      */
     function rangeProgress(plan) {
+      if (plan.task_type === 'monitor') return '';
       // 逾期看逾期天数、已完成看完成时间、未开始还没进度可播报，三者都不显示
       const st = planState(plan);
       if (st === 'overdue' || st === 'done' || st === 'upcoming') return '';
@@ -376,6 +421,7 @@ createApp({
      * 所以 6 天内不打扰，之后按 天 → 月 → 年 粗化，数值始终有界。
      */
     function staleText(plan) {
+      if (plan.task_type === 'monitor') return '';
       const st = planState(plan);
       if (st === 'overdue' || st === 'done' || st === 'upcoming') return '';
       if (!isRangeTask(plan)) return '';
@@ -386,6 +432,23 @@ createApp({
       if (n < 30) return `搁置 ${n} 天`;
       if (n < 365) return `搁置 ${Math.floor(n / 30)} 个月`;
       return `搁置 ${Math.floor(n / 365)} 年`;
+    }
+
+    function monitorStatusLabel(plan) {
+      if (plan.task_type !== 'monitor') return '';
+      if (plan.is_completed && plan.monitor_triggered_at) return '已触发';
+      if (plan.monitor_paused) return '已暂停';
+      if (plan.monitor_status === 'running') return '检测中';
+      if (plan.monitor_status === 'error') return '监控异常';
+      if (planState(plan) === 'upcoming') return '等待开始';
+      if (planState(plan) === 'overdue') return '监控截止';
+      return '监控中';
+    }
+
+    function monitorStatusClass(plan) {
+      if (plan.monitor_status === 'error') return 'monitor monitor-error';
+      if (plan.is_completed && plan.monitor_triggered_at) return 'monitor monitor-success';
+      return 'monitor';
     }
 
     function extractScriptName(scriptPath) {
@@ -443,6 +506,7 @@ createApp({
 
     /* ---------- Python 脚本 ---------- */
     const showScriptModal = ref(false);
+    const scriptModalType = ref('script');
     const scriptModalTitle = ref('');
     const scriptOutputLines = ref([]);
     const scriptRunning = ref(false);
@@ -458,6 +522,10 @@ createApp({
 
     const scriptStatusText = computed(() => {
       if (scriptRunning.value) return '执行中...';
+      if (scriptModalType.value === 'monitor') {
+        if (scriptResult.value === null) return '监控检测中...';
+        return scriptResult.value ? '✓ 最近一次检测正常' : '✗ 最近一次检测异常';
+      }
       if (scriptResult.value === null) return '';
       return scriptResult.value ? '✓ 执行完成' : '✗ 执行失败';
     });
@@ -466,6 +534,7 @@ createApp({
       if (!plan.script_path) return;
 
       runningScriptId.value = plan.id;
+      scriptModalType.value = 'script';
       scriptModalTitle.value = extractScriptName(plan.script_path);
       scriptOutputLines.value = [];
       scriptRunning.value = true;
@@ -498,13 +567,34 @@ createApp({
 
     function closeScriptModal() {
       showScriptModal.value = false;
+      scriptModalType.value = 'script';
       scriptOutputLines.value = [];
       scriptResult.value = null;
     }
 
     function showScriptDetail(plan) {
-      // 点击脚本标签时，打开编辑
+      // 点击 Python 脚本标签时，打开编辑
       openEditModal(plan);
+    }
+
+    function showMonitorDetail(plan) {
+      scriptModalType.value = 'monitor';
+      scriptModalTitle.value = extractScriptName(plan.monitor_script) || plan.title;
+      scriptOutputLines.value = [
+        { text: `脚本：${plan.monitor_script}`, type: 'info' },
+        { text: `参数：${plan.monitor_args || '[]'}`, type: 'info' },
+        { text: `检测间隔：${plan.monitor_interval || 30} 秒 · 单次超时：${plan.monitor_timeout || 60} 秒`, type: 'info' },
+        { text: `最近检测：${plan.monitor_last_check_at || '暂无'}`, type: 'info' },
+        {
+          text: plan.monitor_last_message || '暂无脚本输出',
+          type: plan.monitor_status === 'error' ? 'stderr' : 'stdout'
+        }
+      ];
+      scriptRunning.value = false;
+      scriptResult.value = plan.monitor_status === 'error'
+        ? false
+        : plan.monitor_status === 'running' ? null : true;
+      showScriptModal.value = true;
     }
 
     async function browseScript() {
@@ -512,15 +602,59 @@ createApp({
       if (path) planForm.script_path = path;
     }
 
+    const checkingMonitorId = ref(null);
+
+    async function browseMonitorScript() {
+      const path = await window.api.browseMonitorScript();
+      if (path) planForm.monitor_script = path;
+    }
+
+    async function runMonitorNow(plan) {
+      if (checkingMonitorId.value !== null || plan.monitor_status === 'running') return;
+      checkingMonitorId.value = plan.id;
+      let executionFailed = false;
+      try {
+        const result = await window.api.checkMonitorNow(plan.id);
+        executionFailed = !!result && result.success === false && !result.reason;
+        if (!result || result.success === false) {
+          showToast((result && (result.msg || result.message)) || '检测失败', 'error');
+        } else {
+          showToast(result.matched ? '监控条件已满足' : (result.message || '检测完成，条件尚未满足'), result.matched ? 'success' : 'info');
+        }
+      } finally {
+        checkingMonitorId.value = null;
+      }
+      await loadPlans();
+      await loadStats();
+      const current = [...plans.value, ...donePlans.value].find(item => item.id === plan.id);
+      if (executionFailed && current) showMonitorDetail(current);
+    }
+
+    async function toggleMonitorPaused(plan) {
+      const paused = !plan.monitor_paused;
+      const result = await window.api.setMonitorPaused(plan.id, paused);
+      if (!result || result.success === false) {
+        showToast((result && result.msg) || '监控状态更新失败', 'error');
+        return;
+      }
+      showToast(paused ? '监控已暂停' : '监控已恢复', 'info');
+      await loadPlans();
+    }
+
     /* ---------- 通知设置 ---------- */
     const showSettingsModal = ref(false);
     const testingNotify = ref(false);
     const testResult = ref(null);
+    const testingSystemNotify = ref(false);
+    const systemTestResult = ref(null);
 
     const settings = reactive({
       wx_openid: '',
       wx_notify_url: '',
       notify_before: 120,
+      // 到期提醒的桌面系统通知
+      sys_notify_enabled: true,
+      sys_notify_available: true,
       // 常驻与启动
       close_to_tray: true,
       auto_launch: false,
@@ -532,6 +666,7 @@ createApp({
       wx_openid: '',
       wx_notify_url: '',
       notify_before: 120,
+      sys_notify_enabled: true,
       close_to_tray: true,
       auto_launch: false,
       auto_launch_hidden: true
@@ -544,6 +679,21 @@ createApp({
       return `${min} 分钟`;
     });
 
+    /** 已启用的提醒渠道：微信 / 桌面 */
+    const notifyChannelsText = computed(() => {
+      const list = [];
+      if (settings.wx_openid) list.push('微信');
+      if (settings.sys_notify_enabled) list.push('桌面');
+      return list.join(' + ');
+    });
+
+    const notifyActive = computed(() => !!notifyChannelsText.value);
+
+    const notifyStatusText = computed(() => {
+      if (!notifyActive.value) return '';
+      return `已连通 · 提前 ${notifyLeadText.value} 提醒（${notifyChannelsText.value}）`;
+    });
+
     async function loadSettings() {
       const s = await window.api.getSettings();
       Object.assign(settings, s);
@@ -553,10 +703,12 @@ createApp({
       settingsForm.wx_openid = settings.wx_openid;
       settingsForm.wx_notify_url = settings.wx_notify_url;
       settingsForm.notify_before = settings.notify_before;
+      settingsForm.sys_notify_enabled = settings.sys_notify_enabled;
       settingsForm.close_to_tray = settings.close_to_tray;
       settingsForm.auto_launch = settings.auto_launch;
       settingsForm.auto_launch_hidden = settings.auto_launch_hidden;
       testResult.value = null;
+      systemTestResult.value = null;
       showSettingsModal.value = true;
     }
 
@@ -571,6 +723,7 @@ createApp({
         wx_openid: settingsForm.wx_openid.trim(),
         wx_notify_url: settingsForm.wx_notify_url.trim(),
         notify_before: settingsForm.notify_before,
+        sys_notify_enabled: settingsForm.sys_notify_enabled,
         close_to_tray: settingsForm.close_to_tray
       };
       await window.api.saveSettings(payload);
@@ -578,6 +731,7 @@ createApp({
         wx_openid: payload.wx_openid,
         wx_notify_url: payload.wx_notify_url,
         notify_before: payload.notify_before,
+        sys_notify_enabled: payload.sys_notify_enabled,
         close_to_tray: payload.close_to_tray
       });
 
@@ -605,6 +759,17 @@ createApp({
 
       showSettingsModal.value = false;
       showToast('设置已保存', 'success');
+    }
+
+    async function testSystemNotify() {
+      testingSystemNotify.value = true;
+      systemTestResult.value = null;
+      const result = await window.api.testSystemNotify();
+      systemTestResult.value = {
+        success: !!result.success,
+        msg: result.success ? '已提交，请查看 Windows 右下角通知' : (result.msg || '系统通知提交失败')
+      };
+      testingSystemNotify.value = false;
     }
 
     async function testNotify() {
@@ -671,11 +836,31 @@ createApp({
         });
       });
 
+      window.api.onMonitorEvent((data) => {
+        if (data.type === 'triggered') {
+          showToast(
+            data.notified ? `监控完成：${data.title}` : `监控完成：${data.title}，但系统通知提交失败`,
+            data.notified ? 'success' : 'error'
+          );
+        }
+        loadPlans();
+        loadStats();
+      });
+
       // 通知事件监听
       window.api.onNotify((data) => {
         if (data.type === 'sent') {
-          showToast(`已推送提醒: ${data.title}`, 'success');
+          const ch = data.channels || {};
+          const via = [];
+          if (ch.wx) via.push('微信');
+          if (ch.system) via.push('桌面');
+          showToast(`已提醒（${via.join(' + ') || '微信'}）：${data.title}`, 'success');
           loadPlans();  // 刷新列表（notified 状态变了）
+        } else if (data.type === 'focused') {
+          // 点了系统通知：回到今天并刷新列表
+          goToday();
+          loadPlans();
+          loadStats();
         }
       });
 
@@ -718,14 +903,17 @@ createApp({
       showPlanModal, editingPlan, planForm, planTitleInput,
       openAddModal, openEditModal, savePlan, toggleComplete, deletePlan,
       planState, planStateLabel, dayIndex, isRangeTask, extractScriptName,
+      monitorStatusLabel, monitorStatusClass,
       rangeTotalDays, rangeProgress, staleText,
       isPlanStartable, canToggle, lateFinishDays, completedAtText,
       stats,      appInfo, appInfoTitle, formatBuildTime,
-      showScriptModal, scriptModalTitle, scriptOutputLines, scriptRunning,
+      showScriptModal, scriptModalType, scriptModalTitle, scriptOutputLines, scriptRunning,
       scriptResult, scriptResultClass, scriptStatusText, runningScriptId, scriptOutputEl,
-      executeScript, closeScriptModal, showScriptDetail, browseScript,
+      executeScript, closeScriptModal, showScriptDetail, showMonitorDetail, browseScript,
+      checkingMonitorId, browseMonitorScript, runMonitorNow, toggleMonitorPaused,
       showSettingsModal, settings, settingsForm, testingNotify, testResult,
-      openSettings, saveSettings, testNotify, notifyLeadText,
+      testingSystemNotify, systemTestResult, testSystemNotify,
+      openSettings, saveSettings, testNotify, notifyLeadText, notifyChannelsText, notifyActive, notifyStatusText,
       toast
     };
   }

@@ -13,6 +13,15 @@ contextBridge.exposeInMainWorld('api', {
   // ---- Python 脚本 ----
   runScript:   (scriptPath, args)  => ipcRenderer.invoke('run-script', scriptPath, args),
   browseScript: ()                 => ipcRenderer.invoke('browse-script'),
+
+  // ---- 后台监控 ----
+  browseMonitorScript: ()          => ipcRenderer.invoke('browse-monitor-script'),
+  checkMonitorNow: (id)            => ipcRenderer.invoke('check-monitor-now', id),
+  setMonitorPaused: (id, paused)   => ipcRenderer.invoke('set-monitor-paused', id, paused),
+  getMonitorStatus: (id)           => ipcRenderer.invoke('get-monitor-status', id),
+  onMonitorEvent: (callback)       => {
+    ipcRenderer.on('monitor-event', (_, data) => callback(data));
+  },
   onScriptOutput: (callback)       => {
     ipcRenderer.on('script-output', (_, data) => callback(data));
   },
@@ -23,7 +32,8 @@ contextBridge.exposeInMainWorld('api', {
   // 开机自启要写系统注册表，可能失败，单独一个通道好把失败原因带回界面
   setAutoLaunch: (enabled, hidden) => ipcRenderer.invoke('set-auto-launch', enabled, hidden),
 
-  // ---- 微信通知 ----
+  // ---- 通知 ----
+  testSystemNotify: ()        => ipcRenderer.invoke('test-system-notify'),
   testNotify:   ()            => ipcRenderer.invoke('test-notify'),
   onNotify:     (callback)    => {
     ipcRenderer.on('notify-event', (_, data) => callback(data));

@@ -134,6 +134,16 @@ async function initDB() {
       notified      INTEGER DEFAULT 0,
       script_path   TEXT    DEFAULT '',
       script_args   TEXT    DEFAULT '',
+      task_type           TEXT    DEFAULT 'normal',
+      monitor_script      TEXT    DEFAULT '',
+      monitor_args        TEXT    DEFAULT '[]',
+      monitor_interval    INTEGER DEFAULT 30,
+      monitor_timeout     INTEGER DEFAULT 60,
+      monitor_paused      INTEGER DEFAULT 0,
+      monitor_status      TEXT    DEFAULT '',
+      monitor_last_check_at TEXT  DEFAULT '',
+      monitor_last_message  TEXT  DEFAULT '',
+      monitor_triggered_at  TEXT  DEFAULT '',
       created_at    TEXT    DEFAULT (datetime('now','localtime')),
       updated_at    TEXT    DEFAULT (datetime('now','localtime'))
     )
@@ -149,6 +159,8 @@ async function initDB() {
   db.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('wx_openid',     '')");
   db.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('wx_notify_url', 'http://wxmsg.dev.10.133.0.141.nip.io/send')");
   db.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('notify_before', '120')");
+  // 到期提醒同步弹桌面系统通知（默认开，未配置微信时也能单独提醒）
+  db.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('sys_notify_enabled', '1')");
   // 常驻与启动：关窗默认驻留托盘（提醒才靠得住），开机自启默认关，启动默认静默
   db.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('close_to_tray',     '1')");
   db.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('auto_launch',       '0')");
@@ -186,6 +198,24 @@ function migrateSchema() {
   }
   if (!cols.includes('completed_at')) {
     db.run("ALTER TABLE plans ADD COLUMN completed_at TEXT DEFAULT ''");
+  }
+
+  const monitorColumns = [
+    ['task_type', "TEXT DEFAULT 'normal'"],
+    ['monitor_script', "TEXT DEFAULT ''"],
+    ['monitor_args', "TEXT DEFAULT '[]'"],
+    ['monitor_interval', 'INTEGER DEFAULT 30'],
+    ['monitor_timeout', 'INTEGER DEFAULT 60'],
+    ['monitor_paused', 'INTEGER DEFAULT 0'],
+    ['monitor_status', "TEXT DEFAULT ''"],
+    ['monitor_last_check_at', "TEXT DEFAULT ''"],
+    ['monitor_last_message', "TEXT DEFAULT ''"],
+    ['monitor_triggered_at', "TEXT DEFAULT ''"]
+  ];
+  for (const [name, definition] of monitorColumns) {
+    if (!cols.includes(name)) {
+      db.run(`ALTER TABLE plans ADD COLUMN ${name} ${definition}`);
+    }
   }
 
   /*
