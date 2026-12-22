@@ -504,6 +504,278 @@ createApp({
       if (info.version) document.title = `工作助手 v${info.version}`;
     }
 
+    /* ---------- 版本更新 ---------- */
+    const updateChannels = ['stable', 'dev'];
+    const updateInfo = reactive({
+      base: '',
+      appId: 'work-assistant',
+      current: '',
+      channel: 'stable'
+    });
+    const updateChannel = ref('stable');
+    const updateAvailableVersion = ref('');
+    const updateLatest = ref(null);
+    const mutedVersion = ref('');
+    const updateChecking = ref(false);
+    const updateStatusText = ref('');
+    const updateStatusTone = ref('');
+
+    const showUpdateModal = ref(false);
+    const updateDialog = reactive({
+      latest: null,
+      downloading: false,
+      progressVisible: false,
+      progressState: '',
+      progress: { received: 0, total: 0, pct: 0 },
+      detail: '',
+      result: '',
+      resultTone: '',
+      downloaded: null,
+      installed: false
+    });
+    let switchingUpdateChannel = null;
+
+    function updateChannelLabel(ch) {
+      return ch === 'dev' ? '开发版' : '正式版';
+    }
+
+    function fmtBytes(n) {
+      const bytes = Number(n) || 0;
+      if (bytes < 1024) return `${bytes} B`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+      if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+      return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+    }
+
+    function formatPublishedAt(ts) {
+      if (!ts) return '';
+      const d = new Date(Number(ts));
+      if (Number.isNaN(d.getTime())) return '';
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+
+    const updateMetaText = computed(() => {
+      const latest = updateDialog.latest;
+      if (!latest) return '';
+      const parts = [updateChannelLabel(latest.channel), latest.platform, latest.arch, fmtBytes(latest.size)];
+      const published = formatPublishedAt(latest.publishedAt);
+      if (published) parts.push(`发布于 ${published}`);
+      return parts.filter(Boolean).join(' · ');
+    });
+
+    const updatePrimaryText = computed(() => {
+      if (updateDialog.downloading) return '下载中…';
+      if (updateDialog.downloaded) {
+        return updateDialog.installed ? '再次打开安装程序' : '打开安装程序';
+      }
+      if (updateDialog.resultTone === 'err') return '重试下载';
+      return '下载并安装';
+    });
+
+    async function loadUpdateInfo() {
+      try {
+        const info = await window.api.getUpdateInfo();
+        updateInfo.base = info.base || '';
+        updateInfo.appId = info.appId || 'work-assistant';
+        updateInfo.current = info.current || '';
+        updateChannel.value = info.channel || 'stable';
+      } catch { /* 更新信息读不到不影响主流程 */ }
+      try {
+        mutedVersion.value = (await window.api.getMutedVersion()) || '';
+      } catch { /* 读不到按未忽略处理 */ }
+    }
+
+    function applyUpdateChannel(ch) {
+      updateChannel.value = ch === 'dev' ? 'dev' : 'stable';
+      updateAvailableVersion.value = '';
+      updateLatest.value = null;
+      updateStatusText.value = '';
+      updateStatusTone.value = '';
+    }
+
+    function resetUpdateDialog(latest) {
+      updateDialog.latest = latest || null;
+      updateDialog.downloading = false;
+      updateDialog.progressVisible = false;
+      updateDialog.progressState = '';
+      updateDialog.progress.received = 0;
+      updateDialog.progress.total = 0;
+      updateDialog.progress.pct = 0;
+      updateDialog.detail = '';
+      updateDialog.result = '';
+      updateDialog.resultTone = '';
+      updateDialog.downloaded = null;
+      updateDialog.installed = false;
+    }
+
+    function promptUpdateDialog(latest) {
+      const target = latest || updateLatest.value || (updateAvailableVersion.value ? { version: updateAvailableVersion.value } : null);
+      if (!target || !target.version) return;
+      if (showUpdateModal.value && updateDialog.latest && updateDialog.latest.version === target.version) return;
+      updateLatest.value = target;
+      resetUpdateDialog(target);
+      showUpdateModal.value = true;
+    }
+
+    function closeUpdateModal() {
+      if (updateDialog.downloading) {
+        window.api.cancelUpdateDownload().catch(() => {});
+      }
+      showUpdateModal.value = false;
+    }
+
+    async function checkUpdates({ silent = false } = {}) {
+      if (updateChecking.value) return;
+      updateChecking.value = true;
+      if (!silent) {
+        updateStatusText.value = '检查更新中…';
+        updateStatusTone.value = '';
+      }
+
+      let r;
+      try {
+        r = await window.api.checkUpdate();
+      } catch (e) {
+        r = { ok: false, error: (e && e.message) || String(e) };
+      } finally {
+        updateChecking.value = false;
+      }
+
+      if (!r || !r.ok) {
+        updateStatusText.value = `检查失败：${(r && r.error) || '未知错误'}`;
+        updateStatusTone.value = 'err';
+        if (!silent) showToast(`检查更新失败：${(r && r.error) || '未知错误'}`, 'error');
+        return;
+      }
+
+      if (!r.updateAvailable || !r.latest) {
+        updateAvailableVersion.value = '';
+        updateLatest.value = null;
+        updateStatusText.value = `已是最新版本 v${appInfo.version}`;
+        updateStatusTone.value = 'ok';
+        if (!silent) showToast(`已是最新版本 v${appInfo.version}`, 'success');
+        return;
+      }
+
+      const latest = r.latest;
+      updateLatest.value = latest;
+      updateAvailableVersion.value = latest.version;
+      updateStatusText.value = `发现新版本 v${latest.version}`;
+      updateStatusTone.value = 'ok';
+
+      if (silent) {
+        if (mutedVersion.value && mutedVersion.value === latest.version) {
+          if (!document.hidden) showToast(`发现新版本 v${latest.version}（本版本已忽略提醒）`, 'info');
+          return;
+        }
+        // 收在托盘里时不强弹窗口，等用户打开界面再看到「可更新」提示
+        if (document.hidden) return;
+      }
+      promptUpdateDialog(latest);
+    }
+
+    async function switchUpdateChannel(ch) {
+      if (!ch || ch === updateChannel.value) return;
+      switchingUpdateChannel = ch;
+      try {
+        const r = await window.api.setUpdateChannel(ch);
+        if (!r || !r.ok) {
+          showToast('切换渠道失败：' + ((r && r.error) || '未知错误'), 'error');
+          return;
+        }
+        applyUpdateChannel(r.channel);
+        showToast(`已切换到${updateChannelLabel(r.channel)}渠道，正在检查更新…`, 'info');
+        await checkUpdates({ silent: true });
+      } finally {
+        switchingUpdateChannel = null;
+      }
+    }
+
+    function openUpdateFromBadge() {
+      if (updateLatest.value) promptUpdateDialog();
+      else checkUpdates({ silent: false });
+    }
+
+    async function skipUpdateVersion() {
+      const latest = updateDialog.latest;
+      if (!latest || !latest.version) return;
+      try {
+        mutedVersion.value = await window.api.muteVersion(latest.version);
+        showToast(`已跳过 v${latest.version}，出现更新的版本时还会提示`, 'info');
+      } catch { /* 落盘失败只影响下次是否再弹 */ }
+      showUpdateModal.value = false;
+    }
+
+    async function revealUpdate() {
+      if (updateDialog.downloaded && updateDialog.downloaded.filePath) {
+        await window.api.revealUpdate(updateDialog.downloaded.filePath);
+      }
+    }
+
+    async function runInstallUpdate() {
+      const filePath = updateDialog.downloaded && updateDialog.downloaded.filePath;
+      if (!filePath) return;
+      updateDialog.detail = `已下载 ${fmtBytes(updateDialog.downloaded.size)}，正在唤起安装程序…`;
+      let opened;
+      try {
+        opened = await window.api.installUpdate(filePath);
+      } catch (e) {
+        opened = { ok: false, error: (e && e.message) || String(e) };
+      }
+      if (opened && opened.ok) {
+        updateDialog.installed = true;
+        updateDialog.result = '安装程序已打开，请按提示完成安装。安装完成后重新启动本程序即可。';
+        updateDialog.resultTone = 'ok';
+        updateAvailableVersion.value = '';
+      } else {
+        updateDialog.progressState = 'fail';
+        updateDialog.result = ((opened && opened.error) || '无法打开安装程序') + ' 可点「打开所在文件夹」手动运行。';
+        updateDialog.resultTone = 'err';
+      }
+    }
+
+    async function downloadAndInstallUpdate() {
+      if (updateDialog.downloading) return;
+      if (updateDialog.downloaded) return await runInstallUpdate();
+      const latest = updateDialog.latest;
+      if (!latest) return;
+
+      updateDialog.downloading = true;
+      updateDialog.progressVisible = true;
+      updateDialog.progressState = '';
+      updateDialog.progress.received = 0;
+      updateDialog.progress.total = 0;
+      updateDialog.progress.pct = 0;
+      updateDialog.detail = '开始下载…';
+      updateDialog.result = '';
+      updateDialog.resultTone = '';
+
+      let res;
+      try {
+        res = await window.api.downloadUpdate(latest);
+      } catch (e) {
+        res = { ok: false, error: (e && e.message) || String(e) };
+      }
+      updateDialog.downloading = false;
+
+      if (!res || !res.ok) {
+        updateDialog.progressState = 'fail';
+        updateDialog.progress.pct = 0;
+        updateDialog.detail = '下载失败';
+        updateDialog.result = (res && res.error) || '下载失败';
+        updateDialog.resultTone = 'err';
+        return;
+      }
+
+      updateDialog.downloaded = res;
+      updateDialog.progressState = 'done';
+      updateDialog.progress.pct = 100;
+      updateDialog.progress.total = res.size || updateDialog.progress.total;
+      updateDialog.progress.received = res.size || updateDialog.progress.received;
+      updateDialog.detail = `已下载 ${fmtBytes(res.size)}`;
+      await runInstallUpdate();
+    }
+
     /* ---------- Python 脚本 ---------- */
     const showScriptModal = ref(false);
     const scriptModalType = ref('script');
@@ -822,6 +1094,44 @@ createApp({
       await loadStats();
       await loadSettings();
       await loadAppInfo();
+      await loadUpdateInfo();
+
+      window.api.onUpdateProgress((p) => {
+        if (!updateDialog.downloading) return;
+        const pct = Math.max(0, Math.min(100, Math.round(Number(p && p.pct) || 0)));
+        const received = Number(p && p.received) || 0;
+        const total = Number(p && p.total) || 0;
+        updateDialog.progress.received = received;
+        updateDialog.progress.total = total;
+        updateDialog.progress.pct = pct;
+        updateDialog.detail = '下载中 ' + fmtBytes(received) + (total ? ' / ' + fmtBytes(total) : '');
+      });
+
+      window.api.onUpdateAvailable((r) => {
+        const latest = r && r.latest;
+        if (!latest || !latest.version) return;
+        updateLatest.value = latest;
+        updateAvailableVersion.value = latest.version;
+        updateStatusText.value = `发现新版本 v${latest.version}`;
+        updateStatusTone.value = 'ok';
+        if (mutedVersion.value && mutedVersion.value === latest.version) {
+          if (!document.hidden) showToast(`发现新版本 v${latest.version}（本版本已忽略提醒）`, 'info');
+          return;
+        }
+        if (document.hidden) return;
+        promptUpdateDialog(latest);
+      });
+
+      window.api.onUpdateChannel((ch) => {
+        if (!ch || ch === switchingUpdateChannel || ch === updateChannel.value) return;
+        applyUpdateChannel(ch);
+        showToast(`已切换到${updateChannelLabel(ch)}渠道，正在检查更新…`, 'info');
+        checkUpdates({ silent: true });
+      });
+
+      window.api.onUpdateCheckRequest(() => {
+        checkUpdates({ silent: false });
+      });
 
       // 脚本输出监听（只注册一次）
       window.api.onScriptOutput((data) => {
@@ -907,6 +1217,11 @@ createApp({
       rangeTotalDays, rangeProgress, staleText,
       isPlanStartable, canToggle, lateFinishDays, completedAtText,
       stats,      appInfo, appInfoTitle, formatBuildTime,
+      updateChannels, updateInfo, updateChannel, updateAvailableVersion, updateChecking,
+      updateStatusText, updateStatusTone, showUpdateModal, updateDialog,
+      updateMetaText, updatePrimaryText, updateChannelLabel,
+      switchUpdateChannel, checkUpdates, openUpdateFromBadge, promptUpdateDialog,
+      closeUpdateModal, skipUpdateVersion, revealUpdate, downloadAndInstallUpdate,
       showScriptModal, scriptModalType, scriptModalTitle, scriptOutputLines, scriptRunning,
       scriptResult, scriptResultClass, scriptStatusText, runningScriptId, scriptOutputEl,
       executeScript, closeScriptModal, showScriptDetail, showMonitorDetail, browseScript,

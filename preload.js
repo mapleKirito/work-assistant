@@ -45,6 +45,31 @@ contextBridge.exposeInMainWorld('api', {
   // ---- 版本信息 ----
   getAppInfo: () => ipcRenderer.invoke('get-app-info'),
 
+  // ---- 版本更新 ----
+  getUpdateInfo: ()          => ipcRenderer.invoke('update-info'),
+  checkUpdate: ()            => ipcRenderer.invoke('update-check'),
+  getUpdateChannel: ()       => ipcRenderer.invoke('update-channel'),
+  setUpdateChannel: (ch)     => ipcRenderer.invoke('update-set-channel', ch),
+  getMutedVersion: ()        => ipcRenderer.invoke('update-muted'),
+  muteVersion: (version)     => ipcRenderer.invoke('update-mute', version),
+  unmuteVersion: ()          => ipcRenderer.invoke('update-unmute'),
+  downloadUpdate: (latest)   => ipcRenderer.invoke('update-download', latest),
+  cancelUpdateDownload: ()   => ipcRenderer.invoke('update-cancel'),
+  installUpdate: (filePath)  => ipcRenderer.invoke('update-install', filePath),
+  revealUpdate: (filePath)   => ipcRenderer.invoke('update-reveal', filePath),
+  onUpdateProgress: (callback) => {
+    ipcRenderer.on('update-progress', (_, data) => callback(data));
+  },
+  onUpdateAvailable: (callback) => {
+    ipcRenderer.on('update-available', (_, data) => callback(data));
+  },
+  onUpdateChannel: (callback) => {
+    ipcRenderer.on('update-channel', (_, channel) => callback(channel));
+  },
+  onUpdateCheckRequest: (callback) => {
+    ipcRenderer.on('update-check-request', () => callback());
+  },
+
   // ---- 系统 ----
   // 托盘右键「新建计划」→ 主进程把窗口唤起来再通知渲染层打开弹窗
   onOpenAddPlan: (callback) => {

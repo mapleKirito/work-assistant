@@ -26,8 +26,14 @@
         <h1>工作助手</h1>
       </div>
       <div class="topbar-right">
-        <span class="app-version" v-if="appInfo.version" :title="appInfoTitle"
+        <span class="app-version has-update" v-if="appInfo.version && updateAvailableVersion"
+              :title="'发现新版本 v' + updateAvailableVersion + '，点击查看'"
+              @click="openUpdateFromBadge">v{{ appInfo.version }} → v{{ updateAvailableVersion }} 可更新</span>
+        <span class="app-version" v-else-if="appInfo.version" :title="appInfoTitle"
               @click="openSettings">v{{ appInfo.version }}</span>
+        <span class="channel-badge" :class="{ dev: updateChannel === 'dev' }"
+              @click="openSettings"
+              :title="'更新渠道：' + updateChannelLabel(updateChannel) + '（点击在设置中切换）'">{{ updateChannel }}</span>
         <button class="btn-icon" :class="{ active: notifyActive }"
                 @click="openSettings" title="通知设置">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -426,6 +432,28 @@
             </div>
           </div>
 
+          <!-- 版本更新：渠道隔离、主动检查 -->
+          <div class="settings-block">
+            <h4 class="settings-block-title">版本更新</h4>
+            <div class="update-row">
+              <span class="update-row-label">更新渠道</span>
+              <div class="channel-switch">
+                <button v-for="ch in updateChannels" :key="ch" type="button"
+                        class="channel-option" :class="{ active: updateChannel === ch }"
+                        @click="switchUpdateChannel(ch)">{{ updateChannelLabel(ch) }}（{{ ch }}）</button>
+              </div>
+            </div>
+            <div class="form-hint muted">stable 与 dev 渠道版本相互隔离，切换后立即按新渠道检查更新</div>
+            <div class="update-action-row">
+              <button class="btn-secondary" type="button" @click="checkUpdates({ silent: false })" :disabled="updateChecking">
+                <span v-if="updateChecking" class="spinner-sm"></span>
+                {{ updateChecking ? '检查中...' : '检查更新' }}
+              </button>
+              <span class="test-result" :class="updateStatusTone" v-if="updateStatusText">{{ updateStatusText }}</span>
+            </div>
+            <div class="form-hint muted">更新服务：{{ updateInfo.base || '-' }}</div>
+          </div>
+
           <div class="about-block">
             <div class="about-row">
               <span>版本</span><b>v{{ appInfo.version || '未知' }}</b>
@@ -449,6 +477,47 @@
           <button class="btn-secondary" @click="showSettingsModal = false">取消</button>
           <!-- 不再因 openid 为空而禁用：常驻与自启跟微信通知无关，不该被它挡住 -->
           <button class="btn-primary" @click="saveSettings">保存</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ====== 版本更新弹窗 ====== -->
+    <div class="modal-overlay" v-if="showUpdateModal && updateDialog.latest" @click.self="closeUpdateModal">
+      <div class="modal">
+        <div class="modal-header">
+          <h3>发现新版本</h3>
+          <button class="btn-close" @click="closeUpdateModal">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="upd-head">
+            <span class="upd-ver">v{{ updateDialog.latest.version }}</span>
+            <span class="upd-from">当前 v{{ appInfo.version }}</span>
+          </div>
+          <div class="upd-meta">{{ updateMetaText }}</div>
+          <div class="upd-notes" v-if="updateDialog.latest.notes">{{ updateDialog.latest.notes }}</div>
+          <div class="upd-progress" v-if="updateDialog.progressVisible">
+            <div class="pbar">
+              <div class="pbar-fill" :class="updateDialog.progressState"
+                   :style="{ width: updateDialog.progress.pct + '%' }"></div>
+            </div>
+            <div class="upd-progress-line">
+              <span>{{ updateDialog.detail }}</span><span>{{ updateDialog.progress.pct }}%</span>
+            </div>
+          </div>
+          <div class="upd-result" :class="updateDialog.resultTone" v-if="updateDialog.result">
+            {{ updateDialog.result }}
+          </div>
+          <div class="form-hint muted" style="margin-top:12px">
+            下载完成后会调用系统安装程序；安装会关闭本应用，请先保存内容。计划数据、设置与更新渠道不会丢失。
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn-secondary" v-if="updateDialog.downloaded" @click="revealUpdate">打开所在文件夹</button>
+          <button class="btn-secondary" @click="closeUpdateModal">稍后</button>
+          <button class="btn-secondary" v-if="!updateDialog.downloaded" @click="skipUpdateVersion"
+                  :disabled="updateDialog.downloading">跳过此版本</button>
+          <button class="btn-primary" @click="downloadAndInstallUpdate"
+                  :disabled="updateDialog.downloading">{{ updatePrimaryText }}</button>
         </div>
       </div>
     </div>

@@ -1,10 +1,11 @@
-const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, Notification, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { initDB, closeDB, saveDB, queryAll, queryOne, runSql, lastInsertRowId, getSetting, setSetting, getLastRecovery } = require('./src/db');
 const { runPythonScript } = require('./src/python-runner');
 const { sendWxMessage, sendPlanReminder, buildSystemPlanReminder } = require('./src/notification');
 const { MonitorManager, parseMonitorArgs } = require('./src/monitor');
+const update = require('./src/update');
 
 let mainWindow;
 let tray = null;
@@ -14,6 +15,10 @@ let isQuitting = false;     // 托盘菜单「退出」置 true，用来区分�
 let monitorManager = null;
 let monitorCleanup = null;
 let sysNotifyUnsupportedLogged = false;   // 系统不支持桌面通知时只记一次日志
+let updateChannelStore = null;
+let updateMuteStore = null;
+let updateBootTimer = null;
+const updateState = { checking: false, downloading: false, abort: null };
 
 /**
  * 开机自启的静默启动参数。
@@ -94,6 +99,93 @@ function getAppInfo() {
     arch: process.arch,
     packaged
   };
+}
+
+/* ================================================================
+ *  版本更新
+ *  更新渠道（stable / dev）与忽略版本记录落在 userData 的独立 JSON 文件，
+ *  不混进业务数据库；安装包按渠道分目录，两个渠道的同号包互不覆盖。
+ * ================================================================ */
+function getUpdateChannelStore() {
+  if (!updateChannelStore) {
+    updateChannelStore = new update.ChannelStore(app.getPath('userData'));
+    updateChannelStore.load();
+  }
+  return updateChannelStore;
+}
+
+function getUpdateMuteStore() {
+  if (!updateMuteStore) {
+    updateMuteStore = new update.MuteStore(app.getPath('userData'));
+    updateMuteStore.load();
+  }
+  return updateMuteStore;
+}
+
+function updateRoot() {
+  return update.defaultInstallDir(app.getPath('userData'));
+}
+
+function updateDir(channel) {
+  const c = update.resolveChannel(channel || getUpdateChannelStore().get());
+  return path.join(updateRoot(), c);
+}
+
+async function checkUpdate() {
+  if (updateState.checking) return { ok: false, error: '正在检查更新，请稍候' };
+  updateState.checking = true;
+  try {
+    return await update.checkForUpdates({
+      current: app.getVersion(),
+      channel: getUpdateChannelStore().get()
+    });
+  } catch (e) {
+    return { ok: false, error: e.message || String(e) };
+  } finally {
+    updateState.checking = false;
+  }
+}
+
+/** 切换渠道：落盘 → 重建托盘菜单（radio 勾选跟着变）→ 广播给界面重新检查 */
+function setUpdateChannel(channel) {
+  const c = getUpdateChannelStore().set(channel);
+  setImmediate(() => refreshTray());
+  sendToRenderer('update-channel', c);
+  return c;
+}
+
+async function downloadUpdate(latest) {
+  if (updateState.downloading) return { ok: false, error: '已有安装包正在下载' };
+  updateState.downloading = true;
+  updateState.abort = new AbortController();
+  const notify = (p) => sendToRenderer('update-progress', p);
+  try {
+    return await update.downloadInstaller({
+      latest,
+      dir: updateDir(latest.channel),
+      signal: updateState.abort.signal,
+      onProgress: notify
+    });
+  } finally {
+    updateState.downloading = false;
+    updateState.abort = null;
+  }
+}
+
+/** 启动后静默探一次：有新版才通知界面，网络不通就一声不响 */
+async function silentCheckUpdate() {
+  const r = await checkUpdate().catch(() => null);
+  if (r && r.ok && r.updateAvailable && r.latest) {
+    sendToRenderer('update-available', r);
+  }
+}
+
+/** 安装包路径属于不可信输入：只允许操作更新目录内的文件 */
+function isWithinUpdateRoot(filePath) {
+  const root = path.resolve(updateRoot());
+  const target = path.resolve(String(filePath || ''));
+  const rel = path.relative(root, target);
+  return !!filePath && !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
 /* ================================================================
@@ -206,6 +298,30 @@ function buildTrayMenu() {
         showMainWindow();
         sendToRenderer('open-add-plan');
       }
+    },
+    {
+      label: '检查更新…',
+      click: () => {
+        showMainWindow();
+        sendToRenderer('update-check-request');
+      }
+    },
+    {
+      label: '更新渠道',
+      submenu: [
+        {
+          label: '正式版（stable）',
+          type: 'radio',
+          checked: getUpdateChannelStore().get() === 'stable',
+          click: () => setUpdateChannel('stable')
+        },
+        {
+          label: '开发版（dev）',
+          type: 'radio',
+          checked: getUpdateChannelStore().get() === 'dev',
+          click: () => setUpdateChannel('dev')
+        }
+      ]
     },
     { type: 'separator' },
     {
@@ -1031,9 +1147,66 @@ ipcMain.handle('get-stats', (_, date) => {
 });
 
 /* ================================================================
- *  IPC — 版本信息
+ *  IPC — 版本信息与版本更新
  * ================================================================ */
 ipcMain.handle('get-app-info', () => getAppInfo());
+
+ipcMain.handle('update-info', () => {
+  const channel = getUpdateChannelStore().get();
+  return {
+    base: update.resolveBase(),
+    appId: update.APP_ID,
+    channel,
+    channelLabel: update.CHANNEL_LABELS[channel] || channel,
+    channels: [...update.CHANNELS],
+    platform: update.platformTag(),
+    arch: update.archTag(),
+    current: app.getVersion(),
+    dir: updateDir()
+  };
+});
+
+ipcMain.handle('update-check', () => checkUpdate());
+ipcMain.handle('update-channel', () => ({ channel: getUpdateChannelStore().get() }));
+
+// 「不再提醒此版本」：只记版本号，换版本自动重新提醒
+ipcMain.handle('update-muted', () => getUpdateMuteStore().get());
+ipcMain.handle('update-mute', (_, version) => getUpdateMuteStore().set(version));
+ipcMain.handle('update-unmute', () => getUpdateMuteStore().clear());
+
+ipcMain.handle('update-set-channel', (_, channel) => {
+  try {
+    return { ok: true, channel: setUpdateChannel(channel) };
+  } catch (e) {
+    return { ok: false, error: e.message || String(e) };
+  }
+});
+
+ipcMain.handle('update-download', (_, latest) => {
+  if (!latest || !latest.downloadUrl) return { ok: false, error: '缺少安装包信息' };
+  return downloadUpdate(latest);
+});
+
+ipcMain.handle('update-cancel', () => {
+  if (updateState.abort) updateState.abort.abort();
+  return { ok: true };
+});
+
+ipcMain.handle('update-install', async (_, filePath) => {
+  if (!isWithinUpdateRoot(filePath)) return { ok: false, error: '安装包路径非法' };
+  const target = path.resolve(String(filePath));
+  if (!fs.existsSync(target)) return { ok: false, error: '安装包不存在，请重新下载' };
+  const err = await shell.openPath(target);
+  return err ? { ok: false, error: err } : { ok: true };
+});
+
+ipcMain.handle('update-reveal', (_, filePath) => {
+  if (!isWithinUpdateRoot(filePath)) return { ok: false, error: '路径非法' };
+  const target = path.resolve(String(filePath));
+  if (fs.existsSync(target)) shell.showItemInFolder(target);
+  else shell.openPath(updateRoot());
+  return { ok: true };
+});
 
 /* ================================================================
  *  定时提醒调度器
@@ -1183,6 +1356,12 @@ app.whenReady().then(async () => {
   startNotifyScheduler();
   getMonitorManager().start();
 
+  // 启动后静默探一次更新：只有发现新版才提示，网络不通不打扰
+  updateBootTimer = setTimeout(() => {
+    updateBootTimer = null;
+    silentCheckUpdate();
+  }, 6000);
+
   // 主库损坏、已从备份恢复时告警一次：用户需要知道「最近一次改动可能没保存」
   const recoveredFrom = getLastRecovery();
   if (recoveredFrom) {
@@ -1219,6 +1398,10 @@ app.on('will-quit', () => {
   if (notifyTimer) {
     clearInterval(notifyTimer);
     notifyTimer = null;
+  }
+  if (updateBootTimer) {
+    clearTimeout(updateBootTimer);
+    updateBootTimer = null;
   }
   if (tray && !tray.isDestroyed()) {
     tray.destroy();

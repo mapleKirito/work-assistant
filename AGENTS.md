@@ -14,6 +14,7 @@ Windows 桌面端的个人工作计划管理工具（Electron 单窗口应用）
 - **后台监控任务**周期执行 PowerShell 判断脚本，条件满足后自动完成并弹 Windows 原生系统通知
 - **关窗不退出**：默认收进托盘，提醒与监控继续跑；托盘图标上能看到待办数
 - **开机自启可选**：开启后随系统登录静默启动，只在托盘待命
+- **版本更新检查**：接入通用发布中心 `https://releases.myzhouye.com`（appId `work-assistant`），stable / dev 渠道隔离，可手动切换、检查更新、下载并经 sha256 校验后唤起安装包
 - 数据全部存在本地 SQLite（sql.js + WASM），不上传
 
 ## 2. 技术栈与运行
@@ -38,12 +39,13 @@ npm run release      # 开发版去后缀定版，不自动打包
 ## 3. 目录职责
 
 ```
-main.js                 # 主进程：窗口、托盘、开机自启、单实例锁、全部 IPC handler、提醒与监控调度、系统通知
-preload.js              # window.api（20 个 invoke 方法 + 4 个事件订阅 + platform）
+main.js                 # 主进程：窗口、托盘、开机自启、单实例锁、全部 IPC handler、提醒与监控调度、系统通知、更新检查/下载/安装
+preload.js              # window.api（计划/脚本/监控/设置/更新等 invoke 方法与事件订阅 + platform）
 assets/                 # 图标：icon.ico（9 尺寸）/ icon.png（窗口）/ tray.png + tray@2x.png（托盘）
 src/db.js               # 建表 / 迁移 / 原子写 / 备份轮转 / 损坏恢复 / 查询封装
 src/monitor.js          # WA_MONITOR 协议、PowerShell 执行器、监控调度 / 超时 / 防重入 / 进程树清理
 src/notification.js      # 到期提醒文案（微信/桌面共用）+ 微信推送（openid + 通知网关）
+src/update.js           # 版本更新：渠道/忽略版本存储、SemVer 比较、检查更新（client-release-hub v1）、下载与 sha256 校验，纯 Node
 src/python-runner.js    # 执行计划绑定的 Python 脚本，流式回传 stdout
 renderer/index.html     # 整个界面模板（Vue 模板写在这里）
 renderer/renderer.js    # setup()：日期/列表/表单/状态/徽标/统计
@@ -162,6 +164,15 @@ docs/releases/          # Release 公共安装提示 _install-notes.md 与各版
 - 命中由主进程再次核验任务与配置，先更新完成状态并 `saveDB()`，再用 Electron 原生 `Notification` 弹 Windows 通知；通知失败不重新执行监控，点击通知只恢复主窗口，不抢前台。
 - 编辑配置、暂停、删除、退出会取消旧运行并用 `taskkill /PID <pid> /T /F` 清进程树，旧回调不得再改库或通知。新增/编辑监控配置走 `validateMonitorConfig()`，主进程兜底校验。
 - 新 IPC：`browse-monitor-script`、`check-monitor-now`、`set-monitor-paused`、`get-monitor-status`、`test-system-notify`；前端订阅 `monitor-event`。设置弹窗可独立测试系统通知。点击卡片上的监控脚本标签可滚动查看完整输出并选择复制；手动检测失败会自动展开错误详情。
+
+### 版本更新检查
+
+- 更新服务地址默认 `https://releases.myzhouye.com`（`WORK_ASSISTANT_UPDATE_BASE` 可覆盖），应用 `appId=work-assistant`；接口 `GET /api/v1/apps/work-assistant/releases/latest?platform=&arch=&channel=&current=`
+- 渠道 `stable` / `dev` 由服务端隔离；客户端渠道偏好存 `userData/update-channel.json`，忽略版本存 `userData/update-muted.json`，与业务库分开
+- 入口：顶栏渠道徽标（点击进设置）、设置弹窗「版本更新」块、托盘菜单「检查更新…」与「更新渠道」radio；切换渠道后立即按新渠道重查并清掉旧的「可更新」状态
+- 启动约 6 秒后静默探一次，只有发现新版才推送界面；收在托盘时不强弹弹窗，打开界面后顶栏显示「v当前 → v新版 可更新」
+- 更新弹窗展示版本号、平台/架构/大小/发布时间与说明，支持下载（进度、可取消、`.part` + sha256 校验）、跳过此版本、下载完后由用户确认打开安装程序；不做静默自动替换自己
+- 安装包落 `userData/updates/<渠道>/`，主进程只允许打开/定位该目录内的文件
 
 ### 到期提醒（微信 + 桌面系统通知）
 
@@ -288,6 +299,7 @@ docs/releases/          # Release 公共安装提示 _install-notes.md 与各版
 1. 版本进入 `1.2.0-dev.1`
 2. 到期提醒新增桌面系统通知渠道：`sys_notify_enabled` 开关、`showSystemNotification` 支持点击聚焦计划、`AppUserModelId` 适配 Windows toast；微信与桌面通知解耦，通知设置弹窗与侧栏/表单提示同步展示已启用渠道
 3. 接入 GitHub Actions 三平台自动构建：`ver/**` 推送只出开发包 artifacts（不发布），正式版本 tag（无 `-`）才走校验 + 三平台构建 + GitHub Release；新增 macOS ad-hoc 签名与 Gatekeeper 放行说明、Linux 打包配置及图标、Release 说明文档机制
+4. 客户端接入通用发布中心版本更新：新增 `src/update.js`，支持 stable / dev 渠道隔离与切换、启动静默检查、手动检查、新版本弹窗、下载进度与 sha256 校验、跳过版本、打开安装包/所在文件夹；托盘与设置弹窗同步渠道选择
 
 ### 2026-11-23
 
