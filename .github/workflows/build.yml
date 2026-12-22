@@ -1,0 +1,163 @@
+name: Build Desktop App
+
+# 触发规则（与 docs/VERSIONING.md 对齐）：
+#   push tag v*（无 - 的正式版本 tag）→ 三平台构建 + 创建 GitHub Release
+#   push tag v*-*（预发布 tag）        → 仅三平台构建、产出 artifacts，不发 Release
+#   push branch ver/**                 → 仅三平台构建、产出 artifacts，不发 Release（开发包）
+#   push branch main / 其它分支        → 不触发构建
+#   workflow_dispatch                  → 手动触发，仅构建不发 Release
+# 注意：正式发布只看「正式版本 tag」；分支推送和手动触发都会跳过 release job。
+on:
+  push:
+    tags:
+      - 'v*'
+    branches:
+      - 'ver/**'
+  workflow_dispatch:
+
+# 创建 Release 需要对 contents 写权限
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # 某个平台失败不影响其它平台继续构建
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: win
+            artifacts: |
+              dist/*.exe
+          - os: macos-latest
+            platform: mac
+            artifacts: |
+              dist/*.dmg
+          - os: ubuntu-latest
+            platform: linux
+            artifacts: |
+              dist/*.AppImage
+              dist/*.deb
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 版本规则守卫：打 v* 标签发布时，标签名必须与 package.json 的 version 一致。
+      # 否则产物文件名（取 version）与 Release 页标题（取 tag）会对不上。
+      - name: Verify tag matches package.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          pkg_version="$(node -p "require('./package.json').version")"
+          tag_version="${GITHUB_REF_NAME#v}"
+          echo "tag=$GITHUB_REF_NAME  package.json=$pkg_version"
+          if [ "$tag_version" != "$pkg_version" ]; then
+            echo "::error::标签 $GITHUB_REF_NAME 与 package.json 版本 $pkg_version 不一致，请先改 package.json 再重新打标签"
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          # electron-builder 26 依赖 Node 22（ESM-only 依赖）
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # 写入 build-info.json（版本 + 构建时间 + commit），与本地 prebuild 口径一致
+      - name: Stamp build info
+        run: node scripts/version.js stamp
+
+      - name: Install Linux packaging tools
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libopenjp2-tools
+
+      - name: Build
+        env:
+          # 没有签名证书，关掉 macOS 身份自动探测，避免签名步骤报错
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          # 显式置空：GitHub runner 直连官方源更稳，不让 scripts/build.js 回落到 npmmirror
+          ELECTRON_MIRROR: ''
+          ELECTRON_BUILDER_BINARIES_MIRROR: ''
+        # 每个 runner 只构建自己的平台；显式 --publish never，
+        # Release 由下面的 release job 统一创建，避免 electron-builder 隐式发布。
+        run: npm run build:${{ matrix.platform }} -- --publish never
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: work-assistant-${{ matrix.platform }}
+          path: ${{ matrix.artifacts }}
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    # 只有无预发布后缀的正式版本 tag 才走完整发布；开发分支/手动构建/预发布 tag 均不发 Release
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # 必须先 checkout 再下载 artifacts：actions/checkout 默认会清理工作区，
+      # 顺序颠倒会把已下载的 artifacts/ 删掉。
+      # 检出的是该 tag 指向的 commit —— docs/releases/<tag>.md 必须在打 tag 前随版本提交。
+      - name: Checkout release notes
+        uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          # 下载后按 artifact 名分目录：artifacts/work-assistant-win/... 等
+          path: artifacts
+
+      - name: List downloaded files
+        run: find artifacts -type f
+
+      # 拼出 Release 正文：固定安装放行提示 + 本版本的说明文件。
+      # 说明文件缺失时只保留安装提示并给出警告，不让发版失败。
+      - name: Assemble release body
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          NOTES="docs/releases/${TAG_NAME}.md"
+          COMMON="docs/releases/_install-notes.md"
+          if [ ! -f "$NOTES" ]; then
+            echo "::warning::缺少 ${NOTES}，本次 Release 未附人工整理的版本说明"
+          fi
+          {
+            if [ -f "$COMMON" ]; then cat "$COMMON"; fi
+            printf '\n---\n\n'
+            if [ -f "$NOTES" ]; then
+              cat "$NOTES"
+            else
+              printf '> 本次发布未提供人工整理的版本说明（`%s`）。\n' "$NOTES"
+            fi
+          } > release-body.md
+          echo "----- release body -----"
+          cat release-body.md
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          # artifacts/**/* 只包含三平台的安装包本体（exe / dmg / AppImage / deb），
+          # blockmap、latest*.yml、builder-debug.yml 已在上传阶段过滤掉
+          files: artifacts/**/*
+          # 正文由上一步拼好（安装放行提示 + 该版本说明），自动更新日志会追加在后面
+          body_path: release-body.md
+          generate_release_notes: true
+          prerelease: false
+          fail_on_unmatched_files: true

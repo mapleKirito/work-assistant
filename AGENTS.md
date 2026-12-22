@@ -24,12 +24,14 @@ Windows 桌面端的个人工作计划管理工具（Electron 单窗口应用）
 | 渲染层 | Vue 3 **全局构建**（`renderer/vue.global.dev.js`），无打包工具、无 SFC |
 | 数据库 | sql.js 1.12 —— 整库常驻内存，写操作后 `export()` 覆盖落盘 |
 | 安全 | `contextIsolation: true`、`nodeIntegration: false`，仅通过 `preload.js` 暴露 `window.api` |
-| 打包 | electron-builder 25，NSIS，产物在 `dist/` |
+| 打包 | electron-builder 26（需 Node 22），Windows NSIS / macOS dmg / Linux AppImage+deb，产物在 `dist/` |
 
 ```bash
 npm install          # 装依赖（postinstall 会给 electron-builder 打补丁）
 npm start            # 本地启动
-npm run build        # 按当前版本号本地打包，不动版本号
+npm run build        # 本地打包 Windows 安装包（需 Node 22），不动版本号
+npm run build:mac    # 在 macOS 上打包 dmg（x64 + arm64）
+npm run build:linux  # 在 Linux 上打包 AppImage + deb
 npm run release      # 开发版去后缀定版，不自动打包
 ```
 
@@ -48,6 +50,8 @@ renderer/renderer.js    # setup()：日期/列表/表单/状态/徽标/统计
 renderer/style.css      # 样式（CSS 变量控制主题）
 renderer/vue.global.dev.js  # 本地 Vue 3 全局构建，不装 node_modules 依赖
 scripts/                # version.js（版本）、build.js（镜像+打包）、after-pack.js（写 exe 版本资源+图标）、make-icons.py（作图素材）
+.github/workflows/build.yml  # GitHub Actions：ver/** 推开发包 artifacts，正式 tag 才发 Release
+docs/releases/          # Release 公共安装提示 _install-notes.md 与各版本说明 <tag>.md
 ```
 
 ## 4. 数据模型
@@ -220,23 +224,28 @@ scripts/                # version.js（版本）、build.js（镜像+打包）�
 
 数据库路径：`app.getPath('userData')/assistant.db`。
 
-## 12. 本地 Git、版本与打包
+## 12. Git、版本与打包
 
 完整规范见 `docs/VERSIONING.md`，以下为必须守住的摘要：
 
-- 只做本地仓库维护，不配置远端，不增加线上构建流程。
-- `main` 永远是最新正式版，不直接开发；当前活跃版本线为 `ver/1.2`（`1.2.0-dev`），`ver/1.1` 已只读。补丁留在当前 `ver/x.y`，新功能从最新 `main` 开下一条版本线；旧线保留但只读。
-- 开发版为 `x.y.z-dev` / `x.y.z-dev.N`，只在版本线构建且不打标签；正式版为 `x.y.z`，发布时打附注标签并 `merge --no-ff` 回 `main`。
+- 远端 `origin` 为 GitHub；CI 由 `.github/workflows/build.yml` 驱动：
+  - 推 `ver/**` → 三平台构建，仅出 Actions artifacts（14 天），**不建 Release**
+  - 推正式版本 tag `v<x.y.z>`（无 `-`）→ 校验 tag == package.json version → 三平台构建 → GitHub Release
+  - 推 `main` / 其它分支 → 不触发构建；`workflow_dispatch` → 仅 artifacts
+- `main` 永远是最新正式版，不直接开发；当前活跃版本线为 `ver/1.2`（`1.2.0-dev.1`），`ver/1.1` 已只读。补丁留在当前 `ver/x.y`，新功能从最新 `main` 开下一条版本线；旧线保留但只读。
+- 开发版为 `x.y.z-dev` / `x.y.z-dev.N`，只在版本线构建且不打标签；正式版为 `x.y.z`，发布时打附注标签并 `merge --no-ff` 回 `main`。`docs/releases/<tag>.md` 必须在打 tag 前提交，供 Release 正文拼接。
 - 版本号唯一来源：`package.json` 的 `version`；`scripts/version.js` 提供 `show / patch / minor / major / dev / set / stamp / release`。数字位递增会开启 `-dev`，`dev` 递增开发轮次，`release` 只去后缀定版，不再自动打包。
 - 版本写入必须同步 `package-lock.json` 根版本与 `packages[""].version`；脚本会校验版本线与目标版本匹配，并拒绝重复正式版标签。
 - `npm run build` 前会 `stamp`，把版本 + 构建时间 + git 提交写入 `build-info.json`，主进程 `get-app-info` 会校验它与运行时版本一致，不一致则丢弃。
-- 安装包命名：`工作助手-v{版本}-Setup.exe`；开发版的 PE 数字版本去掉预发布后缀，字符串版本保留完整版本号。
+- 安装包命名：Windows `工作助手-v{版本}-Setup.exe`；macOS `工作助手-v{版本}-{x64|arm64}.dmg`；Linux `工作助手-v{版本}-x64.{AppImage|deb}`。开发版的 PE 数字版本去掉预发布后缀，字符串版本保留完整版本号。
 - 切换分支前必须检查 `git status`，有改动先提交；不使用 stash，不做破坏性历史操作。
 - **Windows 打包两个坑（已绕过，别改回去）**：
   1. `winCodeSign` 内含 macOS 符号链接，普通用户解压失败 → 已设 `signAndEditExecutable: false`，改用 `scripts/after-pack.js` + `resedit` 自己写版本资源
   2. 刚生成的 exe 可能被杀毒软件 / 电脑管家短暂锁住 → `after-pack.js` 有 6 次退避重试，`scripts/patch-electron-builder.js` 在 postinstall 时给 electron-builder 打补丁
 - **图标同样要自己写**：rcedit 被禁用后 `win.icon` 只作用于 NSIS 安装包，exe 本体仍是 Electron 默认图标。`after-pack.js` 的 `writeIcon()` 读 `assets/icon.ico` 替换 exe 里**所有** `RT_GROUP_ICON` 组（不写死 ID=1，换 Electron 版本也不失效）。图标素材由 `scripts/make-icons.py` 从原图生成，改图重跑即可。
-- 下载走 npmmirror 镜像（`scripts/build.js` 注入 `ELECTRON_BUILDER_BINARIES_MIRROR` / `ELECTRON_MIRROR`）
+- 下载走 npmmirror 镜像（`scripts/build.js` 注入 `ELECTRON_BUILDER_BINARIES_MIRROR` / `ELECTRON_MIRROR`）；CI 中把这两个变量显式置空，走 GitHub 官方源。
+- **macOS 无证书处理**：工作流设 `CSC_IDENTITY_AUTO_DISCOVERY=false`，`build.mac.identity` 为 `'-'` 做 ad-hoc 签名（防止 Apple Silicon 报「已损坏」）；未公证仍会被 Gatekeeper 拦一次，放行方式写在 `docs/releases/_install-notes.md`，发版正文会自动拼上。
+- `package.json` 的 `build.files` 是白名单（含 `build-info.json`、`assets/**` 等），别把 `.workbuddy`、`docs`、`scripts` 之类塞进安装包；Linux 图标 `assets/icon-512.png`、macOS 图标 `assets/icon.icns` 由 `scripts/make-icons.py` 生成。
 
 ## 13. 怎么验证（不需要启动应用）
 
@@ -278,6 +287,7 @@ scripts/                # version.js（版本）、build.js（镜像+打包）�
 
 1. 版本进入 `1.2.0-dev.1`
 2. 到期提醒新增桌面系统通知渠道：`sys_notify_enabled` 开关、`showSystemNotification` 支持点击聚焦计划、`AppUserModelId` 适配 Windows toast；微信与桌面通知解耦，通知设置弹窗与侧栏/表单提示同步展示已启用渠道
+3. 接入 GitHub Actions 三平台自动构建：`ver/**` 推送只出开发包 artifacts（不发布），正式版本 tag（无 `-`）才走校验 + 三平台构建 + GitHub Release；新增 macOS ad-hoc 签名与 Gatekeeper 放行说明、Linux 打包配置及图标、Release 说明文档机制
 
 ### 2026-11-23
 
