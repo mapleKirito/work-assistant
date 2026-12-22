@@ -162,17 +162,18 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          oidc="$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE" | jq -r .value)"
-          [ -n "$oidc" ] && [ "$oidc" != "null" ] || { echo "::error::获取 OIDC token 失败"; exit 1; }
 
           publish() {
             local file="$1" platform="$2" arch="$3" format="$4"
-            local sha size name encoded
+            local sha size name encoded oidc
             sha="$(sha256sum "$file" | cut -d' ' -f1)"
             size="$(stat -c%s "$file")"
             name="$(basename "$file")"
             encoded="$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$name")"
+            # 每次上传前重新签发 OIDC token：单个大包上传耗时较长，复用首次 token 会过期（OIDC_INVALID）
+            oidc="$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE" | jq -r .value)"
+            [ -n "$oidc" ] && [ "$oidc" != "null" ] || { echo "::error::获取 OIDC token 失败"; return 1; }
             echo "Publish $name -> $platform/$arch/$format ($size bytes)"
             curl -fsS -X PUT --fail-with-body \
               -H "Authorization: Bearer $oidc" \
