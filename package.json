@@ -1,6 +1,6 @@
 {
   "name": "work-assistant",
-  "version": "1.2.0-dev.2",
+  "version": "1.2.0",
   "description": "工作助手 - 计划管理与脚本执行",
   "author": "maple",
   "main": "main.js",

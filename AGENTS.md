@@ -1,6 +1,6 @@
 # 工作助手 · 项目速览
 
-> 最后更新：2026-12-22 · 当前开发版 1.2.0-dev.1 · 最新正式版 1.1.0
+> 最后更新：2026-12-22 · 最新正式版 1.2.0（`ver/1.2` 保留用于后续补丁）
 > 面向「新开的会话 / 刚接手的人」：读完这一份就能知道项目现状、规则边界、哪些地方不能乱动。
 > 与代码不一致时，**以 `main.js` / `src/db.js` / `renderer/renderer.js` 为准**，并顺手回来修正本文档。
 
@@ -243,7 +243,7 @@ docs/releases/          # Release 公共安装提示 _install-notes.md 与各版
   - 推 `ver/**` → 三平台构建，仅出 Actions artifacts（14 天），**不建 Release**
   - 推正式版本 tag `v<x.y.z>`（无 `-`）→ 校验 tag == package.json version → 三平台构建 → GitHub Release
   - 推 `main` / 其它分支 → 不触发构建；`workflow_dispatch` → 仅 artifacts
-- `main` 永远是最新正式版，不直接开发；当前活跃版本线为 `ver/1.2`（`1.2.0-dev.1`），`ver/1.1` 已只读。补丁留在当前 `ver/x.y`，新功能从最新 `main` 开下一条版本线；旧线保留但只读。
+- `main` 永远是最新正式版，不直接开发；当前活跃版本线为 `ver/1.2`（已发布 `1.2.0`，后续补丁留在该线），`ver/1.1` 已只读。新功能从最新 `main` 开下一条版本线；旧线保留但只读。
 - 开发版为 `x.y.z-dev` / `x.y.z-dev.N`，只在版本线构建且不打标签；正式版为 `x.y.z`，发布时打附注标签并 `merge --no-ff` 回 `main`。`docs/releases/<tag>.md` 必须在打 tag 前提交，供 Release 正文拼接。
 - 版本号唯一来源：`package.json` 的 `version`；`scripts/version.js` 提供 `show / patch / minor / major / dev / set / stamp / release`。数字位递增会开启 `-dev`，`dev` 递增开发轮次，`release` 只去后缀定版，不再自动打包。
 - 版本写入必须同步 `package-lock.json` 根版本与 `packages[""].version`；脚本会校验版本线与目标版本匹配，并拒绝重复正式版标签。
@@ -296,6 +296,7 @@ docs/releases/          # Release 公共安装提示 _install-notes.md 与各版
 
 ### 2026-12-22
 
+0. 1.2.0 正式发布：定版 `1.2.0`、打 `v1.2.0` 标签触发三平台构建并自动发布 GitHub Release 与推送安装包到 client-release-hub
 1. 版本进入 `1.2.0-dev.1`
 2. 到期提醒新增桌面系统通知渠道：`sys_notify_enabled` 开关、`showSystemNotification` 支持点击聚焦计划、`AppUserModelId` 适配 Windows toast；微信与桌面通知解耦，通知设置弹窗与侧栏/表单提示同步展示已启用渠道
 3. 接入 GitHub Actions 三平台自动构建：`ver/**` 推送只出开发包 artifacts（不发布），正式版本 tag（无 `-`）才走校验 + 三平台构建 + GitHub Release；新增 macOS ad-hoc 签名与 Gatekeeper 放行说明、Linux 打包配置及图标、Release 说明文档机制
