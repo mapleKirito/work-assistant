@@ -36,7 +36,9 @@ jobs:
             platform: win
             artifacts: |
               dist/*.exe
-          - os: macos-latest
+          # 用 Intel 标签避开 macos-latest(arm64) 的托管队列容量问题；
+          # electron-builder 可在 Intel 宿主上交叉打包 x64 + arm64 两个 dmg
+          - os: macos-15-intel
             platform: mac
             artifacts: |
               dist/*.dmg

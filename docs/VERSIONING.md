@@ -174,10 +174,11 @@ Release 正文由 `docs/releases/_install-notes.md`（各平台首次安装/安�
 | 平台 | Runner | 目标 | 产物文件 |
 |---|---|---|---|
 | Windows | `windows-latest` | NSIS x64 | `工作助手-v<版本>-Setup.exe` |
-| macOS | `macos-latest` | dmg x64 + arm64 | `工作助手-v<版本>-x64.dmg`、`工作助手-v<版本>-arm64.dmg` |
+| macOS | `macos-15-intel` | dmg x64 + arm64 | `工作助手-v<版本>-x64.dmg`、`工作助手-v<版本>-arm64.dmg` |
 | Linux | `ubuntu-latest` | AppImage + deb x64 | `工作助手-v<版本>-x64.AppImage`、`工作助手-v<版本>-x64.deb` |
 
 - Node 使用 22（electron-builder 26 依赖 Node 22 的 ESM-only 依赖），Linux runner 安装 `libopenjp2-tools`；CI 中 Electron 与 electron-builder 下载源走官方 GitHub（`scripts/build.js` 的 npmmirror 默认值在 CI 显式置空）。
+- macOS 使用 `macos-15-intel` 而不是 `macos-latest`：后者是 arm64 托管 runner，容量紧张时可能长时间排队甚至被取消（`The job was not acquired by Runner`）；Intel 宿主同样可以交叉打包 x64 + arm64 两个 dmg。
 - **macOS 签名处理**：无 Apple 开发者证书时，工作流设置 `CSC_IDENTITY_AUTO_DISCOVERY=false`，`package.json` 的 `build.mac.identity` 为 `'-'` 做 ad-hoc 签名，避免 Apple Silicon 上因完全未签名导致「已损坏」；但未公证的包经浏览器下载仍会被 Gatekeeper 拦截，首次放行步骤写在 `docs/releases/_install-notes.md` 与 Release 正文中。
 - Windows 沿用 `signAndEditExecutable: false` + `afterPack` 自写图标/版本资源 + `postinstall` 重试补丁；未签名包首次运行会有 SmartScreen 提示。
 - 当前项目功能以 Windows 为主（后台监控依赖 PowerShell、开机自启/托盘按 Windows 设计），macOS / Linux 为基础可用/实验性支持。
