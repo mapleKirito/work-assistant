@@ -26,15 +26,21 @@
         <h1>工作助手</h1>
       </div>
       <div class="topbar-right">
-        <span class="app-version" v-if="appInfo.version" :title="appInfoTitle"
+        <span class="app-version has-update" v-if="appInfo.version && updateAvailableVersion"
+              :title="'发现新版本 v' + updateAvailableVersion + '，点击查看'"
+              @click="openUpdateFromBadge">v{{ appInfo.version }} → v{{ updateAvailableVersion }} 可更新</span>
+        <span class="app-version" v-else-if="appInfo.version" :title="appInfoTitle"
               @click="openSettings">v{{ appInfo.version }}</span>
-        <button class="btn-icon" :class="{ active: settings.wx_openid }"
+        <span class="channel-badge" :class="{ dev: updateChannel === 'dev' }"
+              @click="openSettings"
+              :title="'更新渠道：' + updateChannelLabel(updateChannel) + '（点击在设置中切换）'">{{ updateChannel }}</span>
+        <button class="btn-icon" :class="{ active: notifyActive }"
                 @click="openSettings" title="通知设置">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
             <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
           </svg>
-          <span class="notify-badge" v-if="settings.wx_openid"></span>
+          <span class="notify-badge" v-if="notifyActive"></span>
         </button>
       </div>
     </header>
@@ -95,9 +101,9 @@
         <!-- 通知状态 -->
         <div class="sidebar-section">
           <h3 class="sidebar-title">通知</h3>
-          <div class="notify-status" :class="{ on: settings.wx_openid }">
+          <div class="notify-status" :class="{ on: notifyActive }">
             <span class="notify-dot"></span>
-            <span v-if="settings.wx_openid">已连通 · 提前 {{ notifyLeadText }} 提醒</span>
+            <span v-if="notifyActive">{{ notifyStatusText }}</span>
             <span v-else style="color:var(--text-3)">未配置 · 点击铃铛设置</span>
           </div>
           <!-- 常驻状态：让人知道关窗之后进程还在、提醒没断 -->
@@ -146,6 +152,8 @@
                 {{ plan.title }}
                 <span class="plan-badge" :class="planState(plan)"
                       v-if="planStateLabel(plan)">{{ planStateLabel(plan) }}</span>
+                <span class="plan-badge" :class="monitorStatusClass(plan)"
+                      v-if="monitorStatusLabel(plan)">{{ monitorStatusLabel(plan) }}</span>
                 <span class="plan-badge cross" v-if="rangeProgress(plan)">{{ rangeProgress(plan) }}</span>
                 <span class="plan-badge stale" v-if="staleText(plan)">{{ staleText(plan) }}</span>
               </div>
@@ -154,23 +162,39 @@
                 <span class="plan-time-sep" v-if="plan.start_at && plan.end_at">→</span>
                 <span class="plan-time end" v-if="plan.end_at">{{ formatClock(plan.end_at, selectedDate) }}</span>
                 <span class="plan-no-end" v-if="!plan.end_at && !plan.is_completed"
-                      title="未设置结束时间：不会提醒，会一直作为进行中展示">无提醒</span>
+                      :title="plan.task_type === 'monitor' ? '未设置截止时间：将持续监控' : '未设置结束时间：不会提醒，会一直作为进行中展示'">{{ plan.task_type === 'monitor' ? '持续监控' : '无提醒' }}</span>
+                <span class="plan-time" v-if="plan.task_type === 'monitor' && plan.monitor_last_check_at"
+                      :title="'上次检测 ' + plan.monitor_last_check_at">检测 {{ formatClock(plan.monitor_last_check_at, selectedDate) }}</span>
                 <span class="plan-time done" v-if="plan.is_completed && plan.completed_at"
                       :title="'实际完成时间 ' + plan.completed_at">完成 {{ completedAtText(plan) }}</span>
                 <span class="plan-desc" v-if="plan.description">
                   {{ plan.description }}
                 </span>
               </div>
-              <div class="plan-script-tag" v-if="plan.script_path" @click.stop="showScriptDetail(plan)">
+              <div class="plan-script-tag" v-if="plan.task_type !== 'monitor' && plan.script_path" @click.stop="showScriptDetail(plan)">
                 🐍 {{ extractScriptName(plan.script_path) }}
+              </div>
+              <div class="plan-script-tag monitor" v-if="plan.task_type === 'monitor'" @click.stop="showMonitorDetail(plan)"
+                   title="点击查看完整监控输出">
+                PS {{ extractScriptName(plan.monitor_script) }}<template v-if="plan.monitor_last_message"> · {{ plan.monitor_last_message }}</template>
               </div>
             </div>
             <div class="plan-right">
-              <button class="btn-icon-sm" v-if="plan.script_path"
+              <button class="btn-icon-sm" v-if="plan.task_type !== 'monitor' && plan.script_path"
                       @click="executeScript(plan)" title="执行脚本"
                       :disabled="runningScriptId === plan.id">
                 <span v-if="runningScriptId === plan.id" class="spinner-sm"></span>
                 <span v-else>▶</span>
+              </button>
+              <button class="btn-icon-sm" v-if="plan.task_type === 'monitor' && !plan.is_completed"
+                      @click="runMonitorNow(plan)" title="立即检测"
+                      :disabled="checkingMonitorId === plan.id || plan.monitor_status === 'running' || plan.monitor_paused">
+                <span v-if="checkingMonitorId === plan.id || plan.monitor_status === 'running'" class="spinner-sm"></span>
+                <span v-else>▶</span>
+              </button>
+              <button class="btn-icon-sm" v-if="plan.task_type === 'monitor' && !plan.is_completed"
+                      @click="toggleMonitorPaused(plan)" :title="plan.monitor_paused ? '恢复监控' : '暂停监控'">
+                {{ plan.monitor_paused ? '▶' : 'Ⅱ' }}
               </button>
               <button class="btn-icon-sm" @click="openEditModal(plan)" title="编辑">✏️</button>
               <button class="btn-icon-sm btn-danger" @click="deletePlan(plan)" title="删除">🗑️</button>
@@ -200,6 +224,14 @@
         </div>
         <div class="modal-body">
           <div class="form-group">
+            <label>任务类型</label>
+            <select v-model="planForm.task_type" class="form-input">
+              <option value="normal">普通计划</option>
+              <option value="monitor">后台监控</option>
+            </select>
+            <div class="form-hint muted" v-if="planForm.task_type === 'monitor'">周期执行判断脚本，条件满足后自动完成并弹出系统通知</div>
+          </div>
+          <div class="form-group">
             <label>计划内容 <span class="required">*</span></label>
             <input v-model="planForm.title" class="form-input" placeholder="输入计划内容"
                    @keyup.enter="savePlan" ref="planTitleInput" />
@@ -223,13 +255,13 @@
               <input type="time" v-model="planForm.end_clock" class="form-input form-time" />
             </div>
             <div class="form-hint" v-if="planForm.end_clock">
-              ⏰ 将在结束前 {{ notifyLeadText }} 微信提醒
+              {{ planForm.task_type === 'monitor' ? '到达结束时间后停止监控' : `将在结束前 ${notifyLeadText} 提醒${notifyChannelsText ? '（' + notifyChannelsText + '）' : '（尚未配置提醒渠道）'}` }}
             </div>
             <div class="form-hint muted" v-else>
-              不填结束时间则不会触发提醒
+              {{ planForm.task_type === 'monitor' ? '不填结束时间则持续监控，直到条件满足或手动暂停' : '不填结束时间则不会触发提醒' }}
             </div>
           </div>
-          <div class="form-group">
+          <div class="form-group" v-if="planForm.task_type !== 'monitor'">
             <label>关联 Python 脚本</label>
             <div class="script-picker">
               <input v-model="planForm.script_path" class="form-input" placeholder="选择脚本文件（可选）" readonly />
@@ -237,9 +269,32 @@
               <button class="btn-secondary" v-if="planForm.script_path" @click="planForm.script_path = ''">清除</button>
             </div>
           </div>
-          <div class="form-group" v-if="planForm.script_path">
+          <div class="form-group" v-if="planForm.task_type !== 'monitor' && planForm.script_path">
             <label>脚本参数</label>
             <input v-model="planForm.script_args" class="form-input" placeholder="命令行参数（可选）" />
+          </div>
+          <div class="form-group" v-if="planForm.task_type === 'monitor'">
+            <label>PowerShell 判断脚本 <span class="required">*</span></label>
+            <div class="script-picker">
+              <input v-model="planForm.monitor_script" class="form-input" placeholder="选择输出 WA_MONITOR 协议的 .ps1 脚本" readonly />
+              <button class="btn-secondary" @click="browseMonitorScript">浏览</button>
+              <button class="btn-secondary" v-if="planForm.monitor_script" @click="planForm.monitor_script = ''">清除</button>
+            </div>
+            <div class="form-hint muted">输出 WA_MONITOR + JSON；matched=true 表示条件满足。含中文的 PS1 请保存为 UTF-8 with BOM。</div>
+          </div>
+          <div class="form-group" v-if="planForm.task_type === 'monitor'">
+            <label>监控参数</label>
+            <input v-model="planForm.monitor_args" class="form-input" placeholder='JSON 字符串数组，例如 []' />
+          </div>
+          <div class="form-row" v-if="planForm.task_type === 'monitor'">
+            <div class="form-group flex-1">
+              <label>检测间隔（秒）</label>
+              <input type="number" v-model.number="planForm.monitor_interval" min="5" max="3600" class="form-input" />
+            </div>
+            <div class="form-group flex-1">
+              <label>单次超时（秒）</label>
+              <input type="number" v-model.number="planForm.monitor_timeout" min="5" max="300" class="form-input" />
+            </div>
           </div>
         </div>
         <div class="modal-footer">
@@ -253,7 +308,7 @@
     <div class="modal-overlay" v-if="showScriptModal" @click.self="closeScriptModal">
       <div class="modal modal-wide">
         <div class="modal-header">
-          <h3>🐍 脚本执行 — {{ scriptModalTitle }}</h3>
+          <h3>{{ scriptModalType === 'monitor' ? 'PS 监控详情' : '🐍 脚本执行' }} — {{ scriptModalTitle }}</h3>
           <button class="btn-close" @click="closeScriptModal">×</button>
         </div>
         <div class="modal-body">
@@ -279,9 +334,10 @@
         </div>
         <div class="modal-body">
           <div class="form-group">
-            <label>微信 OpenID <span class="required">*</span></label>
+            <label>微信 OpenID</label>
             <input v-model="settingsForm.wx_openid" class="form-input"
                    placeholder="接收通知的微信用户 openid" />
+            <div class="form-hint muted">可选：填写后同步推送微信；不填时仍可用下方桌面通知</div>
           </div>
           <div class="form-group">
             <label>推送服务地址</label>
@@ -294,6 +350,30 @@
                    class="form-input" style="width:140px" />
             <div class="form-hint muted">仅在任务设置了结束时间时生效，默认 120 分钟（2 小时）</div>
           </div>
+          <label class="switch-row" :class="{ disabled: !settings.sys_notify_available }">
+            <span class="switch-copy">
+              <b>桌面消息弹窗</b>
+              <small v-if="settings.sys_notify_available">
+                任务到期提醒时同步弹出系统通知（Windows 11 显示为右下角通知），应用收进托盘也生效
+              </small>
+              <small v-else class="switch-warn">当前系统不支持桌面通知</small>
+            </span>
+            <span class="switch">
+              <input type="checkbox" v-model="settingsForm.sys_notify_enabled"
+                     :disabled="!settings.sys_notify_available" />
+              <span class="switch-track"></span>
+            </span>
+          </label>
+          <div class="settings-test-area">
+            <button class="btn-secondary" @click="testSystemNotify" :disabled="testingSystemNotify">
+              <span v-if="testingSystemNotify" class="spinner-sm"></span>
+              {{ testingSystemNotify ? '提交中...' : '测试系统通知' }}
+            </button>
+            <span class="test-result" v-if="systemTestResult" :class="systemTestResult.success ? 'ok' : 'err'">
+              {{ systemTestResult.msg }}
+            </span>
+          </div>
+
           <div class="settings-test-area">
             <button class="btn-secondary" @click="testNotify" :disabled="testingNotify">
               <span v-if="testingNotify" class="spinner-sm"></span>
@@ -352,6 +432,28 @@
             </div>
           </div>
 
+          <!-- 版本更新：渠道隔离、主动检查 -->
+          <div class="settings-block">
+            <h4 class="settings-block-title">版本更新</h4>
+            <div class="update-row">
+              <span class="update-row-label">更新渠道</span>
+              <div class="channel-switch">
+                <button v-for="ch in updateChannels" :key="ch" type="button"
+                        class="channel-option" :class="{ active: updateChannel === ch }"
+                        @click="switchUpdateChannel(ch)">{{ updateChannelLabel(ch) }}（{{ ch }}）</button>
+              </div>
+            </div>
+            <div class="form-hint muted">stable 与 dev 渠道版本相互隔离，切换后立即按新渠道检查更新</div>
+            <div class="update-action-row">
+              <button class="btn-secondary" type="button" @click="checkUpdates({ silent: false })" :disabled="updateChecking">
+                <span v-if="updateChecking" class="spinner-sm"></span>
+                {{ updateChecking ? '检查中...' : '检查更新' }}
+              </button>
+              <span class="test-result" :class="updateStatusTone" v-if="updateStatusText">{{ updateStatusText }}</span>
+            </div>
+            <div class="form-hint muted">更新服务：{{ updateInfo.base || '-' }}</div>
+          </div>
+
           <div class="about-block">
             <div class="about-row">
               <span>版本</span><b>v{{ appInfo.version || '未知' }}</b>
@@ -375,6 +477,47 @@
           <button class="btn-secondary" @click="showSettingsModal = false">取消</button>
           <!-- 不再因 openid 为空而禁用：常驻与自启跟微信通知无关，不该被它挡住 -->
           <button class="btn-primary" @click="saveSettings">保存</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ====== 版本更新弹窗 ====== -->
+    <div class="modal-overlay" v-if="showUpdateModal && updateDialog.latest" @click.self="closeUpdateModal">
+      <div class="modal">
+        <div class="modal-header">
+          <h3>发现新版本</h3>
+          <button class="btn-close" @click="closeUpdateModal">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="upd-head">
+            <span class="upd-ver">v{{ updateDialog.latest.version }}</span>
+            <span class="upd-from">当前 v{{ appInfo.version }}</span>
+          </div>
+          <div class="upd-meta">{{ updateMetaText }}</div>
+          <div class="upd-notes" v-if="updateDialog.latest.notes">{{ updateDialog.latest.notes }}</div>
+          <div class="upd-progress" v-if="updateDialog.progressVisible">
+            <div class="pbar">
+              <div class="pbar-fill" :class="updateDialog.progressState"
+                   :style="{ width: updateDialog.progress.pct + '%' }"></div>
+            </div>
+            <div class="upd-progress-line">
+              <span>{{ updateDialog.detail }}</span><span>{{ updateDialog.progress.pct }}%</span>
+            </div>
+          </div>
+          <div class="upd-result" :class="updateDialog.resultTone" v-if="updateDialog.result">
+            {{ updateDialog.result }}
+          </div>
+          <div class="form-hint muted" style="margin-top:12px">
+            下载完成后会调用系统安装程序；安装会关闭本应用，请先保存内容。计划数据、设置与更新渠道不会丢失。
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn-secondary" v-if="updateDialog.downloaded" @click="revealUpdate">打开所在文件夹</button>
+          <button class="btn-secondary" @click="closeUpdateModal">稍后</button>
+          <button class="btn-secondary" v-if="!updateDialog.downloaded" @click="skipUpdateVersion"
+                  :disabled="updateDialog.downloading">跳过此版本</button>
+          <button class="btn-primary" @click="downloadAndInstallUpdate"
+                  :disabled="updateDialog.downloading">{{ updatePrimaryText }}</button>
         </div>
       </div>
     </div>

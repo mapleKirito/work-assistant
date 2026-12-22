@@ -6,6 +6,8 @@
 输出（assets/）：
   icon.ico      16/20/24/32/40/48/64/128/256 多尺寸，给打包后的 exe 与安装包用
   icon.png      256x256，运行时窗口图标（BrowserWindow icon）
+  icon-512.png  512x512，Linux 打包图标
+  icon.icns     macOS 打包图标
   tray.png      16x16，Windows 托盘 1x
   tray@2x.png   32x32，HiDPI（Electron 按 @2x 命名自动配对）
 
@@ -74,12 +76,15 @@ def build():
     master.save(os.path.join(ASSETS, "icon.png"), "PNG")
     ico_path = os.path.join(ASSETS, "icon.ico")
     master.save(ico_path, format="ICO", sizes=[(s, s) for s in ICO_SIZES])
+    # Linux（AppImage / deb）需要 512 以上，macOS 用 ICNS
+    app_icon(source, 512).save(os.path.join(ASSETS, "icon-512.png"), "PNG")
+    app_icon(source, 1024).save(os.path.join(ASSETS, "icon.icns"), format="ICNS")
 
     # ---- 托盘图标 ----
     tray_icon(source, 16).save(os.path.join(ASSETS, "tray.png"), "PNG")
     tray_icon(source, 32).save(os.path.join(ASSETS, "tray@2x.png"), "PNG")
 
-    for name in ("icon.png", "icon.ico", "tray.png", "tray@2x.png"):
+    for name in ("icon.png", "icon.ico", "icon-512.png", "icon.icns", "tray.png", "tray@2x.png"):
         p = os.path.join(ASSETS, name)
         print(f"  {name:12s} {os.path.getsize(p):>7d} bytes")
 

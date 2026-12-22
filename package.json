@@ -1,6 +1,6 @@
 {
   "name": "work-assistant",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "工作助手 - 计划管理与脚本执行",
   "author": "maple",
   "main": "main.js",
@@ -13,11 +13,16 @@
     "version:major": "node scripts/version.js major",
     "version:dev": "node scripts/version.js dev",
     "version:set": "node scripts/version.js set",
+    "version:stamp": "node scripts/version.js stamp",
     "release": "node scripts/version.js release",
     "prebuild": "node scripts/version.js stamp",
     "build": "node scripts/build.js --win",
+    "prebuild:win": "node scripts/version.js stamp",
+    "build:win": "node scripts/build.js --win",
     "prebuild:mac": "node scripts/version.js stamp",
-    "build:mac": "node scripts/build.js --mac"
+    "build:mac": "node scripts/build.js --mac",
+    "prebuild:linux": "node scripts/version.js stamp",
+    "build:linux": "node scripts/build.js --linux"
   },
   "build": {
     "appId": "com.assistant.work",
@@ -27,19 +32,60 @@
     "directories": {
       "output": "dist"
     },
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**/*",
+      "renderer/**/*",
+      "assets/**/*",
+      "build-info.json",
+      "package.json"
+    ],
     "win": {
       "target": "nsis",
       "artifactName": "${productName}-v${version}-Setup.${ext}",
       "icon": "assets/icon.ico",
       "signAndEditExecutable": false
     },
-    "mac": {
-      "artifactName": "${productName}-v${version}.${ext}"
-    },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "shortcutName": "工作助手"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "category": "public.app-category.productivity",
+      "icon": "assets/icon.icns",
+      "identity": "-",
+      "artifactName": "${productName}-v${version}-${arch}.${ext}"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "category": "Utility",
+      "icon": "assets/icon-512.png",
+      "maintainer": "maple <maple@users.noreply.github.com>",
+      "artifactName": "${productName}-v${version}-${arch}.${ext}"
     }
   },
   "dependencies": {
@@ -47,6 +93,7 @@
   },
   "devDependencies": {
     "electron": "^33.2.0",
-    "electron-builder": "^25.1.8"
+    "electron-builder": "^26.15.3",
+    "resedit": "^1.7.2"
   }
 }
