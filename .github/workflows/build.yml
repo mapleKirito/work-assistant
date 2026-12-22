@@ -113,6 +113,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
     steps:
       # 必须先 checkout 再下载 artifacts：actions/checkout 默认会清理工作区，
       # 顺序颠倒会把已下载的 artifacts/ 删掉。
@@ -151,6 +152,49 @@ jobs:
           } > release-body.md
           echo "----- release body -----"
           cat release-body.md
+
+      # 将正式版产物推送到 client-release-hub（GitHub OIDC 认证）
+      - name: Publish assets to client-release-hub
+        env:
+          APP_ID: work-assistant
+          HUB_BASE: https://releases.myzhouye.com
+          AUDIENCE: client-release-hub
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          oidc="$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE" | jq -r .value)"
+          [ -n "$oidc" ] && [ "$oidc" != "null" ] || { echo "::error::获取 OIDC token 失败"; exit 1; }
+
+          publish() {
+            local file="$1" platform="$2" arch="$3" format="$4"
+            local sha size name encoded
+            sha="$(sha256sum "$file" | cut -d' ' -f1)"
+            size="$(stat -c%s "$file")"
+            name="$(basename "$file")"
+            encoded="$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$name")"
+            echo "Publish $name -> $platform/$arch/$format ($size bytes)"
+            curl -fsS -X PUT --fail-with-body \
+              -H "Authorization: Bearer $oidc" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary @"$file" \
+              "$HUB_BASE/api/v1/github/apps/$APP_ID/releases?version=$version&channel=stable&platform=$platform&arch=$arch&format=$format&fileName=$encoded&sha256=$sha&size=$size"
+            echo
+          }
+
+          shopt -s nullglob
+          for f in artifacts/work-assistant-win/*.exe; do
+            publish "$f" win x64 nsis
+          done
+          for f in artifacts/work-assistant-mac/*.dmg; do
+            case "$f" in
+              *-arm64.dmg) publish "$f" mac arm64 dmg ;;
+              *-x64.dmg)   publish "$f" mac x64 dmg ;;
+              *) echo "::error::无法识别 macOS 架构: $f"; exit 1 ;;
+            esac
+          done
+          for f in artifacts/work-assistant-linux/*.AppImage; do publish "$f" linux x64 AppImage; done
+          for f in artifacts/work-assistant-linux/*.deb; do publish "$f" linux x64 deb; done
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
